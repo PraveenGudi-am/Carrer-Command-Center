@@ -157,7 +157,7 @@
         },
         "verdict": {
           "type": "string",
-          "enum": ["Pending", "Strong Fit", "Stretch", "Pivot Required", "Skip"]
+          "enum": ["Pending", "Strong Fit", "Stretch", "Pivot Required", "Skip", "Insufficient Evidence"]
         },
         "appliedAt": {
           "type": "string",
@@ -223,7 +223,7 @@
         },
         "verdict": {
           "type": "string",
-          "enum": ["Strong Fit", "Stretch", "Pivot Required", "Skip"]
+          "enum": ["Strong Fit", "Stretch", "Pivot Required", "Skip", "Insufficient Evidence"]
         },
         "oneLineSummary": {
           "type": "string",
@@ -259,6 +259,23 @@
         },
         "recommendedCandidates": {
           "type": "array"
+        },
+        "confidenceLevel": {
+          "type": "string",
+          "enum": ["full_jd", "partial_jd", "snippet_only"]
+        },
+        "eligibilityGates": {
+          "type": "object"
+        },
+        "scoreBreakdown": {
+          "type": "object"
+        },
+        "atsCoverage": {
+          "type": "object"
+        },
+        "scoringMethod": {
+          "type": "string",
+          "maxLength": 60
         },
         "createdAt": {
           "type": "string",

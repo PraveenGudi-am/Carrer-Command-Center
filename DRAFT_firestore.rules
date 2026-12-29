@@ -90,7 +90,7 @@ service cloud.firestore {
         && data.rawJd is string && data.rawJd.size() >= 1 && data.rawJd.size() <= 40000
         && data.status in ['New', 'Shortlisted', 'Applied', 'Interviewing', 'Rejected', 'Skipped']
         && (data.fitScore is int || data.fitScore is float) && data.fitScore >= -1 && data.fitScore <= 10
-        && data.verdict in ['Pending', 'Strong Fit', 'Stretch', 'Pivot Required', 'Skip']
+        && data.verdict in ['Pending', 'Strong Fit', 'Stretch', 'Pivot Required', 'Skip', 'Insufficient Evidence']
         && data.appliedAt is string && data.appliedAt.size() <= 64
         && data.ingestedVia in ['manual', 'gmail_paste', 'gmail_oauth', 'webhook', 'seed']
         && data.createdAt is timestamp
@@ -106,22 +106,29 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'jobId', 'regionUsed', 'overallScore', 'verdict', 'oneLineSummary',
           'seniorityAlignment', 'evidenceMatrix', 'strengths', 'weaknessesAndRisks',
-          'locationAndVisaCheck', 'modelUsed', 'judgeNote', 'recommendedCandidates', 'createdAt', 'updatedAt'
+          'locationAndVisaCheck', 'modelUsed', 'judgeNote', 'recommendedCandidates',
+          'confidenceLevel', 'eligibilityGates', 'scoreBreakdown', 'atsCoverage', 'scoringMethod',
+          'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == request.auth.uid
         && isValidId(data.jobId)
         && isValidProfileCode(data.regionUsed)
-        && (data.overallScore is int || data.overallScore is float) && data.overallScore >= 1 && data.overallScore <= 10
-        && data.verdict in ['Strong Fit', 'Stretch', 'Pivot Required', 'Skip']
+        && (data.overallScore is int || data.overallScore is float) && (data.overallScore == -1 || (data.overallScore >= 1 && data.overallScore <= 10))
+        && data.verdict in ['Strong Fit', 'Stretch', 'Pivot Required', 'Skip', 'Insufficient Evidence']
         && data.oneLineSummary is string && data.oneLineSummary.size() >= 1 && data.oneLineSummary.size() <= 1000
         && data.seniorityAlignment is string && data.seniorityAlignment.size() >= 1 && data.seniorityAlignment.size() <= 2000
-        && data.evidenceMatrix is list && data.evidenceMatrix.size() >= 1 && data.evidenceMatrix.size() <= 15 && data.evidenceMatrix[0] is map
+        && data.evidenceMatrix is list && data.evidenceMatrix.size() <= 20 && (data.evidenceMatrix.size() == 0 || data.evidenceMatrix[0] is map)
         && data.strengths is list && data.strengths.size() <= 15 && (data.strengths.size() == 0 || data.strengths[0] is string)
         && data.weaknessesAndRisks is list && data.weaknessesAndRisks.size() <= 15 && (data.weaknessesAndRisks.size() == 0 || data.weaknessesAndRisks[0] is string)
         && data.locationAndVisaCheck is string && data.locationAndVisaCheck.size() >= 1 && data.locationAndVisaCheck.size() <= 1500
         && (!('modelUsed' in data) || (data.modelUsed is string && data.modelUsed.size() <= 100))
         && (!('judgeNote' in data) || (data.judgeNote is string && data.judgeNote.size() <= 1000))
         && (!('recommendedCandidates' in data) || (data.recommendedCandidates is list && data.recommendedCandidates.size() <= 10 && (data.recommendedCandidates.size() == 0 || data.recommendedCandidates[0] is map)))
+        && (!('confidenceLevel' in data) || data.confidenceLevel in ['full_jd', 'partial_jd', 'snippet_only'])
+        && (!('eligibilityGates' in data) || data.eligibilityGates is map)
+        && (!('scoreBreakdown' in data) || data.scoreBreakdown is map)
+        && (!('atsCoverage' in data) || data.atsCoverage is map)
+        && (!('scoringMethod' in data) || (data.scoringMethod is string && data.scoringMethod.size() <= 60))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -265,7 +272,9 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'regionUsed', 'overallScore', 'verdict', 'oneLineSummary', 'seniorityAlignment',
           'evidenceMatrix', 'strengths', 'weaknessesAndRisks', 'locationAndVisaCheck',
-          'modelUsed', 'judgeNote', 'recommendedCandidates', 'updatedAt'
+          'modelUsed', 'judgeNote', 'recommendedCandidates',
+          'confidenceLevel', 'eligibilityGates', 'scoreBreakdown', 'atsCoverage', 'scoringMethod',
+          'updatedAt'
         ]);
       allow delete: if isValidId(evaluationId) && isOwner(existing());
     }

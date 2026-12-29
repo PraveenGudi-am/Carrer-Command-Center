@@ -388,6 +388,18 @@ export function PipelineView({
                   </div>
                 )}
 
+                {selectedEval.confidenceLevel === 'snippet_only' ||
+                selectedEval.verdict === 'Insufficient Evidence' ? (
+                  <div className="px-4 py-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
+                    <span className="font-semibold">Not enough information to score reliably.</span>{' '}
+                    This posting only has a short alert snippet or fewer than 3 verifiable requirements. Open the job link, copy the full job description, update the role, and re-run evaluation.
+                  </div>
+                ) : selectedEval.confidenceLevel === 'partial_jd' ? (
+                  <div className="px-4 py-2.5 rounded-lg bg-amber-500/5 border border-amber-500/25 text-xs text-amber-800 dark:text-amber-200">
+                    <span className="font-semibold">Partial JD confidence:</span> Some job details may be missing. Paste the complete description for maximum accuracy.
+                  </div>
+                ) : null}
+
                 {selectedEval.recommendedCandidates &&
                   selectedEval.recommendedCandidates.length >= 2 && (
                     <div className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden">
@@ -433,7 +445,7 @@ export function PipelineView({
                               <div className="flex items-center gap-3 shrink-0">
                                 <div className="text-right">
                                   <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                                    {cand.score.toFixed(1)}/10
+                                    {cand.score >= 0 ? `${cand.score.toFixed(1)}/10` : '—'}
                                   </div>
                                   <div className="text-[10px] text-slate-500 dark:text-slate-400">
                                     {cand.verdict}
@@ -477,6 +489,26 @@ export function PipelineView({
                               decision={details.decision}
                               href={sanitizeExternalUrl(selectedJob.url)}
                             />
+                            {selectedEval.confidenceLevel && (
+                              <span
+                                className={`text-[11px] font-medium px-2 py-0.5 rounded border ${
+                                  selectedEval.confidenceLevel === 'full_jd'
+                                    ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                    : 'border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                                }`}
+                              >
+                                {selectedEval.confidenceLevel === 'full_jd'
+                                  ? 'Full JD'
+                                  : selectedEval.confidenceLevel === 'partial_jd'
+                                    ? 'Partial JD'
+                                    : 'Snippet Only'}
+                              </span>
+                            )}
+                            {selectedEval.scoringMethod === 'deterministic_v2' && (
+                              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                                Deterministic weighted score
+                              </span>
+                            )}
                           </div>
                           <p className="text-base font-medium text-slate-900 dark:text-slate-100 leading-relaxed">
                             <NeedInputText text={selectedEval.oneLineSummary} />
@@ -531,6 +563,112 @@ export function PipelineView({
                   </div>
                 </div>
 
+                {/* Eligibility Gates, Category Breakdown & ATS Coverage */}
+                {(selectedEval.eligibilityGates ||
+                  selectedEval.scoreBreakdown ||
+                  selectedEval.atsCoverage) && (
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                    {selectedEval.eligibilityGates && (
+                      <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
+                        <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                          Eligibility Gates
+                        </div>
+                        <div className="space-y-2 text-xs">
+                          {(
+                            [
+                              ['Work Permit', selectedEval.eligibilityGates.workPermit],
+                              ['Location', selectedEval.eligibilityGates.location],
+                              ['Language', selectedEval.eligibilityGates.language],
+                            ] as const
+                          ).map(([label, gate]) => (
+                            <div key={label} className="space-y-0.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-medium text-slate-800 dark:text-slate-200">
+                                  {label}
+                                </span>
+                                <span
+                                  className={`text-[11px] font-semibold uppercase tracking-wide ${
+                                    gate.status === 'pass'
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : gate.status === 'fail'
+                                        ? 'text-rose-700 dark:text-rose-400'
+                                        : 'text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  {gate.status}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                                {gate.reason}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {selectedEval.scoreBreakdown && (
+                      <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
+                        <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                          Score Breakdown
+                        </div>
+                        <div className="divide-y divide-slate-200/70 dark:divide-slate-800 text-xs">
+                          {(
+                            [
+                              ['Skills', selectedEval.scoreBreakdown.skills],
+                              ['Domain', selectedEval.scoreBreakdown.domain],
+                              ['Seniority', selectedEval.scoreBreakdown.seniority],
+                              ['Recency', selectedEval.scoreBreakdown.recency],
+                              ['Impact', selectedEval.scoreBreakdown.impact],
+                            ] as const
+                          ).map(([label, val]) => (
+                            <div
+                              key={label}
+                              className="py-1.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
+                            >
+                              <span className="text-slate-700 dark:text-slate-300">{label}</span>
+                              <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
+                                {typeof val === 'number' ? `${val.toFixed(1)}/10` : '—'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {selectedEval.atsCoverage && (
+                      <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                            ATS Keyword Coverage
+                          </span>
+                          <span className="font-mono tabular-nums text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            {selectedEval.atsCoverage.percentage}% (
+                            {selectedEval.atsCoverage.matchedCount}/
+                            {selectedEval.atsCoverage.totalCount})
+                          </span>
+                        </div>
+                        {selectedEval.atsCoverage.matchedKeywords.length > 0 && (
+                          <div className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                            <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                              Matched:{' '}
+                            </span>
+                            {selectedEval.atsCoverage.matchedKeywords.slice(0, 10).join(', ')}
+                          </div>
+                        )}
+                        {selectedEval.atsCoverage.missingKeywords.length > 0 && (
+                          <div className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                            <span className="font-semibold text-amber-700 dark:text-amber-400">
+                              Missing:{' '}
+                            </span>
+                            {selectedEval.atsCoverage.missingKeywords.slice(0, 10).join(', ')}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Evidence Matrix Table */}
                 <div className="space-y-2">
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -541,6 +679,7 @@ export function PipelineView({
                       <thead>
                         <tr className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
                           <th className="py-2.5 px-3 font-medium">JD Requirement</th>
+                          <th className="py-2.5 px-3 font-medium w-28">Weight</th>
                           <th className="py-2.5 px-3 font-medium w-28">Status</th>
                           <th className="py-2.5 px-3 font-medium">Verified Resume Evidence</th>
                           <th className="py-2.5 px-3 font-medium">Notes</th>
@@ -550,7 +689,27 @@ export function PipelineView({
                         {selectedEval.evidenceMatrix.map((row, idx) => (
                           <tr key={idx} className="align-top">
                             <td className="py-3 px-3 font-medium text-slate-900 dark:text-slate-100">
-                              {row.requirement}
+                              <div>{row.requirement}</div>
+                              {row.category && (
+                                <div className="text-[10px] uppercase tracking-wide text-slate-500 dark:text-slate-400 mt-0.5">
+                                  {row.category}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 whitespace-nowrap text-[11px] font-medium">
+                              {row.priority === 'nice' ? (
+                                <span className="text-slate-500 dark:text-slate-400">
+                                  Nice (1×)
+                                </span>
+                              ) : row.priority === 'must' ? (
+                                <span className="text-rose-700 dark:text-rose-400">
+                                  Must (3×)
+                                </span>
+                              ) : (
+                                <span className="text-slate-500 dark:text-slate-400">
+                                  Standard
+                                </span>
+                              )}
                             </td>
                             <td className="py-3 px-3 whitespace-nowrap">
                               <span
@@ -565,8 +724,20 @@ export function PipelineView({
                                 {row.status}
                               </span>
                             </td>
-                            <td className="py-3 px-3 text-slate-700 dark:text-slate-300">
+                            <td className="py-3 px-3 text-slate-700 dark:text-slate-300 space-y-1">
                               <NeedInputText text={row.resume_evidence} />
+                              {row.quoteVerified === true && (
+                                <div className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
+                                  Verbatim quote verified in resume
+                                </div>
+                              )}
+                              {row.quoteVerified === false &&
+                                row.status === 'Gap' &&
+                                row.notes.includes('Quote not found') && (
+                                  <div className="text-[10px] font-medium text-rose-700 dark:text-rose-400">
+                                    Unverified quote downgraded to Gap
+                                  </div>
+                                )}
                             </td>
                             <td className="py-3 px-3 text-slate-600 dark:text-slate-400">
                               <NeedInputText text={row.notes} />

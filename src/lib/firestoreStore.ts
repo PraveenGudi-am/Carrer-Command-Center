@@ -166,6 +166,21 @@ export async function ensureSeedAndLoadWorkspace(uid: string): Promise<Workspace
         ...(Array.isArray(data.recommendedCandidates) && data.recommendedCandidates.length > 0
           ? { recommendedCandidates: data.recommendedCandidates.slice(0, 10) }
           : {}),
+        ...(data.confidenceLevel === 'full_jd' || data.confidenceLevel === 'partial_jd' || data.confidenceLevel === 'snippet_only'
+          ? { confidenceLevel: data.confidenceLevel }
+          : {}),
+        ...(data.eligibilityGates && typeof data.eligibilityGates === 'object'
+          ? { eligibilityGates: data.eligibilityGates }
+          : {}),
+        ...(data.scoreBreakdown && typeof data.scoreBreakdown === 'object'
+          ? { scoreBreakdown: data.scoreBreakdown }
+          : {}),
+        ...(data.atsCoverage && typeof data.atsCoverage === 'object'
+          ? { atsCoverage: data.atsCoverage }
+          : {}),
+        ...(typeof data.scoringMethod === 'string' && data.scoringMethod
+          ? { scoringMethod: data.scoringMethod }
+          : {}),
         updatedAtIso: toIso(data.updatedAt),
       };
       evaluations[ev.jobId] = ev;
@@ -386,21 +401,14 @@ export async function deleteJobInFirestore(jobId: string): Promise<void> {
 export async function saveEvaluationInFirestore(ev: FitEvaluation): Promise<void> {
   const evalPath = `evaluations/${ev.id}`;
   const evalRef = doc(db, 'evaluations', ev.id);
-  const safeScore = Math.max(1, Math.min(10, Number.isFinite(ev.overallScore) ? ev.overallScore : 5));
+  const safeScore =
+    ev.verdict === 'Insufficient Evidence' || ev.overallScore === -1
+      ? -1
+      : Math.max(1, Math.min(10, Number.isFinite(ev.overallScore) ? ev.overallScore : 5));
   const safeSummary = (ev.oneLineSummary || 'Evaluation completed.').trim().slice(0, 1000);
   const safeSeniority = (ev.seniorityAlignment || 'See evidence matrix for seniority details.').trim().slice(0, 2000);
   const safeLocation = (ev.locationAndVisaCheck || `Checked against ${ev.regionUsed} profile.`).trim().slice(0, 1500);
-  const safeMatrix =
-    Array.isArray(ev.evidenceMatrix) && ev.evidenceMatrix.length > 0
-      ? ev.evidenceMatrix.slice(0, 15)
-      : [
-          {
-            requirement: 'Overall Role Alignment',
-            status: 'Partial' as const,
-            resume_evidence: '[NEED INPUT]',
-            notes: 'Generated from limited email snippet.',
-          },
-        ];
+  const safeMatrix = Array.isArray(ev.evidenceMatrix) ? ev.evidenceMatrix.slice(0, 20) : [];
   const safeStrengths = Array.isArray(ev.strengths) ? ev.strengths.slice(0, 15).map((s) => String(s)) : [];
   const safeRisks = Array.isArray(ev.weaknessesAndRisks)
     ? ev.weaknessesAndRisks.slice(0, 15).map((s) => String(s))
@@ -414,10 +422,34 @@ export async function saveEvaluationInFirestore(ev: FitEvaluation): Promise<void
     optionalAuditFields.recommendedCandidates = ev.recommendedCandidates.slice(0, 10).map((c) => ({
       region: String(c.region || '').slice(0, 24),
       label: String(c.label || '').slice(0, 80),
-      score: Math.max(1, Math.min(10, Number.isFinite(c.score) ? Number(c.score.toFixed(1)) : 5)),
+      score:
+        c.verdict === 'Insufficient Evidence' || c.score === -1
+          ? -1
+          : Math.max(1, Math.min(10, Number.isFinite(c.score) ? Number(c.score.toFixed(1)) : 5)),
       verdict: c.verdict,
       oneLineReason: String(c.oneLineReason || '').slice(0, 300),
     }));
+  }
+  if (ev.confidenceLevel === 'full_jd' || ev.confidenceLevel === 'partial_jd' || ev.confidenceLevel === 'snippet_only') {
+    optionalAuditFields.confidenceLevel = ev.confidenceLevel;
+  }
+  if (ev.eligibilityGates && typeof ev.eligibilityGates === 'object') {
+    optionalAuditFields.eligibilityGates = ev.eligibilityGates;
+  }
+  if (ev.scoreBreakdown && typeof ev.scoreBreakdown === 'object') {
+    optionalAuditFields.scoreBreakdown = ev.scoreBreakdown;
+  }
+  if (ev.atsCoverage && typeof ev.atsCoverage === 'object') {
+    optionalAuditFields.atsCoverage = {
+      matchedCount: Number(ev.atsCoverage.matchedCount || 0),
+      totalCount: Number(ev.atsCoverage.totalCount || 0),
+      percentage: Number(ev.atsCoverage.percentage || 0),
+      matchedKeywords: (ev.atsCoverage.matchedKeywords || []).slice(0, 20),
+      missingKeywords: (ev.atsCoverage.missingKeywords || []).slice(0, 20),
+    };
+  }
+  if (typeof ev.scoringMethod === 'string' && ev.scoringMethod.trim()) {
+    optionalAuditFields.scoringMethod = ev.scoringMethod.trim().slice(0, 60);
   }
   try {
     const existing = await getDoc(evalRef);

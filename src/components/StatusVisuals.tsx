@@ -50,9 +50,17 @@ export function ScoreTag({
 }) {
   const toneKey = getScoreTone(score, verdict);
   if (toneKey === 'neutral') {
+    const isInsufficient = verdict === 'Insufficient Evidence';
     return (
-      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-mono tabular-nums whitespace-nowrap shrink-0 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800/60">
-        Unevaluated
+      <span
+        className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-mono tabular-nums whitespace-nowrap shrink-0 border ${
+          isInsufficient
+            ? 'border-amber-500/30 text-amber-700 dark:text-amber-300 bg-amber-500/10'
+            : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800/60'
+        }`}
+        title={isInsufficient ? 'Job description is too short to produce a reliable score' : undefined}
+      >
+        {isInsufficient ? 'Not enough info' : 'Unevaluated'}
       </span>
     );
   }

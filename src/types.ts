@@ -25,7 +25,40 @@ export type FitVerdict =
   | 'Strong Fit'
   | 'Stretch'
   | 'Pivot Required'
-  | 'Skip';
+  | 'Skip'
+  | 'Insufficient Evidence';
+
+export type RequirementPriority = 'must' | 'nice';
+export type RequirementCategory = 'skills' | 'domain' | 'seniority' | 'recency' | 'impact';
+export type ConfidenceLevel = 'full_jd' | 'partial_jd' | 'snippet_only';
+export type GateStatus = 'pass' | 'fail' | 'unknown';
+
+export interface EligibilityGate {
+  status: GateStatus;
+  reason: string;
+}
+
+export interface EligibilityGates {
+  workPermit: EligibilityGate;
+  location: EligibilityGate;
+  language: EligibilityGate;
+}
+
+export interface ScoreBreakdown {
+  skills: number | null;
+  domain: number | null;
+  seniority: number | null;
+  recency: number | null;
+  impact: number | null;
+}
+
+export interface AtsCoverage {
+  matchedCount: number;
+  totalCount: number;
+  percentage: number;
+  matchedKeywords: string[];
+  missingKeywords: string[];
+}
 
 export type IngestSource =
   | 'manual'
@@ -74,8 +107,11 @@ export interface JobRecord {
 
 export interface EvidenceMatrixItem {
   requirement: string;
+  priority?: RequirementPriority;
+  category?: RequirementCategory;
   status: 'Strong Match' | 'Partial' | 'Gap';
   resume_evidence: string;
+  quoteVerified?: boolean;
   notes: string;
 }
 
@@ -92,7 +128,7 @@ export interface FitEvaluation {
   ownerId: string;
   jobId: string;
   regionUsed: RegionCode;
-  overallScore: number;
+  overallScore: number; // -1 when Insufficient Evidence, otherwise 1.0..10.0
   verdict: Exclude<FitVerdict, 'Pending'>;
   oneLineSummary: string;
   seniorityAlignment: string;
@@ -103,6 +139,11 @@ export interface FitEvaluation {
   modelUsed?: string;
   judgeNote?: string;
   recommendedCandidates?: RecommendedCandidateMatch[];
+  confidenceLevel?: ConfidenceLevel;
+  eligibilityGates?: EligibilityGates;
+  scoreBreakdown?: ScoreBreakdown;
+  atsCoverage?: AtsCoverage;
+  scoringMethod?: string;
   updatedAtIso?: string;
 }
 

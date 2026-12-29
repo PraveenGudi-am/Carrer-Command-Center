@@ -7,7 +7,9 @@ export const MODEL_DEEP = 'gemini-4-hydrogen';
 export const MODEL_FAST = 'gemini-3.5-flash-lite';
 export const MODEL_HELIUM = 'gemini-helium';
 
-export const VERDICT_BANDS: Record<EvaluatedVerdict, { min: number; max: number }> = {
+export type ScoredVerdict = Exclude<EvaluatedVerdict, 'Insufficient Evidence'>;
+
+export const VERDICT_BANDS: Record<ScoredVerdict, { min: number; max: number }> = {
   'Strong Fit': { min: 8.0, max: 10.0 },
   Stretch: { min: 6.0, max: 7.9 },
   'Pivot Required': { min: 3.5, max: 5.9 },
@@ -25,6 +27,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 export function verdictForScore(score: number): EvaluatedVerdict {
+  if (score < 0) return 'Insufficient Evidence';
   if (score >= 8.0) return 'Strong Fit';
   if (score >= 6.0) return 'Stretch';
   if (score >= 3.5) return 'Pivot Required';
@@ -46,15 +49,19 @@ export interface ReconcileResult {
 
 /**
  * Deterministic Stage-1 Judge (0 API calls).
- * Prevents 0–100 scale clamping bugs, caps inflation against the evidence matrix,
- * and enforces strict score <-> verdict band consistency.
+ * Always derives the final score & verdict from weighted evidence when present
+ * (must = 3, nice = 1, default equal weight 2 when untagged), caps at 5.9 if any
+ * must-have requirement is a Gap, enforces the cap even for 1–2 requirements,
+ * and NEVER allows the model's self-reported verdict to override evidence or missing scores.
  */
 export function reconcileEvaluationScore(input: ReconcileInput): ReconcileResult {
   const adjustments: string[] = [];
-  let verdict: EvaluatedVerdict = input.verdict in VERDICT_BANDS ? input.verdict : 'Pivot Required';
+  const rawVerdict: EvaluatedVerdict | null =
+    input.verdict in VERDICT_BANDS ? input.verdict : null;
   let score = Number(input.rawScore);
+  const missingScore = !Number.isFinite(score) || score <= 0;
 
-  if (!Number.isFinite(score) || score <= 0) {
+  if (missingScore) {
     adjustments.push(`Missing/invalid score (${String(input.rawScore)}) defaulted to 5.0`);
     score = 5.0;
   } else if (score > 10 && score <= 100) {
@@ -68,41 +75,45 @@ export function reconcileEvaluationScore(input: ReconcileInput): ReconcileResult
     score = round1(clamp(score, 1.0, 10.0));
   }
 
-  let cappedByEvidence = false;
   const matrix = Array.isArray(input.evidenceMatrix) ? input.evidenceMatrix : [];
-  if (matrix.length >= 3) {
-    let weightedSum = 0;
+  if (matrix.length > 0) {
+    let weightedEarned = 0;
+    let totalWeight = 0;
+    let mustHaveGapCount = 0;
+
     for (const item of matrix) {
-      if (item.status === 'Strong Match') weightedSum += 1.0;
-      else if (item.status === 'Partial') weightedSum += 0.5;
+      const w = item.priority === 'must' ? 3 : item.priority === 'nice' ? 1 : 2;
+      totalWeight += w;
+      if (item.status === 'Strong Match') {
+        weightedEarned += w;
+      } else if (item.status === 'Partial') {
+        weightedEarned += w * 0.5;
+      } else if (item.priority === 'must') {
+        mustHaveGapCount += 1;
+      }
     }
-    const ratio = weightedSum / matrix.length;
-    const matrixCap = round1(clamp(1.5 + ratio * 8.5, 1.0, 10.0));
-    const maxAllowed = round1(Math.min(10.0, matrixCap + 1.0));
-    if (score > maxAllowed) {
-      adjustments.push(
-        `Evidence matrix cap lowered score ${score.toFixed(1)} → ${maxAllowed.toFixed(1)} (${Math.round(ratio * 100)}% weighted match)`
-      );
+
+    const ratio = totalWeight > 0 ? weightedEarned / totalWeight : 0;
+    const deterministicScore = round1(clamp(1.0 + ratio * 9.0, 1.0, 10.0));
+    const maxAllowed =
+      mustHaveGapCount > 0 ? Math.min(5.9, deterministicScore) : deterministicScore;
+
+    if (score !== maxAllowed) {
+      const reason =
+        mustHaveGapCount > 0
+          ? `${mustHaveGapCount} must-have gap(s) cap score at ${maxAllowed.toFixed(1)} (${Math.round(ratio * 100)}% weighted match)`
+          : `Evidence matrix set score ${score.toFixed(1)} → ${maxAllowed.toFixed(1)} (${Math.round(ratio * 100)}% weighted match)`;
+      adjustments.push(reason);
       score = maxAllowed;
-      cappedByEvidence = true;
     }
   }
 
-  const band = VERDICT_BANDS[verdict];
-  if (score < band.min || score > band.max) {
-    if (cappedByEvidence && score < band.min) {
-      const nextVerdict = verdictForScore(score);
-      adjustments.push(
-        `Downgraded verdict ${verdict} → ${nextVerdict} to match evidence-capped score ${score.toFixed(1)}`
-      );
-      verdict = nextVerdict;
-    } else {
-      const reconciled = round1(clamp(score, band.min, band.max));
-      adjustments.push(
-        `Reconciled score ${score.toFixed(1)} → ${reconciled.toFixed(1)} to match verdict "${verdict}" (${band.min.toFixed(1)}–${band.max.toFixed(1)})`
-      );
-      score = reconciled;
-    }
+  // Always derive the verdict strictly from the calibrated score — never trust a contradictory model verdict.
+  const verdict = verdictForScore(score);
+  if (rawVerdict && rawVerdict !== verdict) {
+    adjustments.push(
+      `Derived verdict "${verdict}" from score ${score.toFixed(1)} (overrode model verdict "${rawVerdict}")`
+    );
   }
 
   return {
@@ -114,7 +125,7 @@ export function reconcileEvaluationScore(input: ReconcileInput): ReconcileResult
 }
 
 export function getScoreTone(score: number, verdict: FitVerdict): ScoreTone {
-  if (score < 0 || verdict === 'Pending') return 'neutral';
+  if (score < 0 || verdict === 'Pending' || verdict === 'Insufficient Evidence') return 'neutral';
   if (verdict === 'Strong Fit' && score >= 8.0) return 'positive';
   if (verdict === 'Pivot Required' || verdict === 'Skip') return 'negative';
   if (verdict === 'Stretch') return 'warning';

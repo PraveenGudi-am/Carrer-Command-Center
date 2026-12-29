@@ -33,8 +33,11 @@ import {
 import { getProfileDisplayLabel, getSeedResumeRegions } from '../lib/resumeGuards.ts';
 import { buildVerdictDetails } from '../lib/verdictDetails.ts';
 import type {
+  AtsCoverage,
   BaseResume,
+  ConfidenceLevel,
   ConnectedGmailAccount,
+  EligibilityGates,
   EvidenceMatrixItem,
   FitEvaluation,
   FitVerdict,
@@ -115,6 +118,10 @@ export interface BatchEvalSummaryRow {
   weaknessesAndRisks?: string[];
   evidenceMatrix?: EvidenceMatrixItem[];
   recommendedCandidates?: RecommendedCandidateMatch[];
+  confidenceLevel?: ConfidenceLevel;
+  eligibilityGates?: EligibilityGates;
+  atsCoverage?: AtsCoverage;
+  scoringMethod?: string;
 }
 
 const PREFILTER_ENABLED_KEY = 'ccc_prefilter_enabled_v1';
@@ -242,7 +249,7 @@ export function IngestionHubView({
   const [gmailDays, setGmailDays] = useState<number>(7);
   const [gmailQueryFilter, setGmailQueryFilter] = useState(() => buildGmailQuery('all', 7));
   const [maxEmailsPerInbox, setMaxEmailsPerInbox] = useState<number>(10);
-  const [fastBatchMode, setFastBatchMode] = useState<boolean>(true);
+  const [fastBatchMode, setFastBatchMode] = useState<boolean>(false);
   const [skipAlreadyEvaluated, setSkipAlreadyEvaluated] = useState<boolean>(true);
   const [useJudge, setUseJudge] = useState<boolean>(false);
   const [prefilterEnabled, setPrefilterEnabled] = useState<boolean>(() => readStoredPrefilterEnabled());
@@ -720,7 +727,9 @@ export function IngestionHubView({
     runBatchOnExistingJobs(pendingPipelineJobs, 'pending pipeline role(s)');
 
   const handleReevaluateAllSaved = () => {
-    const scoredJobs = existingJobs.filter((j) => j.fitScore >= 0);
+    const scoredJobs = existingJobs.filter(
+      (j) => j.fitScore >= 0 || j.verdict === 'Insufficient Evidence'
+    );
     return runBatchOnExistingJobs(scoredJobs, 'saved role(s)');
   };
 
@@ -728,7 +737,7 @@ export function IngestionHubView({
   const persistedRankedRows: BatchEvalSummaryRow[] = (() => {
     const map = new Map<string, BatchEvalSummaryRow>();
     for (const job of existingJobs) {
-      if (job.fitScore >= 0) {
+      if (job.fitScore >= 0 || job.verdict === 'Insufficient Evidence') {
         const ev = evaluations[job.id];
         map.set(job.id, {
           jobId: job.id,
@@ -740,13 +749,19 @@ export function IngestionHubView({
           score: job.fitScore,
           verdict: job.verdict,
           oneLineSummary: ev?.oneLineSummary || 'Evaluation saved in workspace.',
-          jdEnriched: job.rawJd.length > 500,
+          jdEnriched: ev?.confidenceLevel
+            ? ev.confidenceLevel === 'full_jd'
+            : job.rawJd.length >= 900,
           modelUsed: ev?.modelUsed,
           judgeNote: ev?.judgeNote,
           strengths: ev?.strengths,
           weaknessesAndRisks: ev?.weaknessesAndRisks,
           evidenceMatrix: ev?.evidenceMatrix,
           recommendedCandidates: ev?.recommendedCandidates,
+          confidenceLevel: ev?.confidenceLevel,
+          eligibilityGates: ev?.eligibilityGates,
+          atsCoverage: ev?.atsCoverage,
+          scoringMethod: ev?.scoringMethod,
         });
       }
     }
@@ -768,6 +783,7 @@ export function IngestionHubView({
       'Company',
       'Location',
       'JD Source',
+      'ATS Coverage',
       'Model Used',
       'URL',
       'Summary',
@@ -787,17 +803,28 @@ export function IngestionHubView({
         weaknessesAndRisks: row.weaknessesAndRisks,
         evidenceMatrix: row.evidenceMatrix,
       });
+      const jdSourceLabel =
+        row.confidenceLevel === 'full_jd'
+          ? 'Full JD'
+          : row.confidenceLevel === 'partial_jd'
+            ? 'Partial JD'
+            : row.confidenceLevel === 'snippet_only'
+              ? 'Snippet Only'
+              : row.jdEnriched
+                ? 'Full JD'
+                : 'Email Snippet';
       lines.push(
         [
           idx + 1,
-          row.score.toFixed(1),
+          row.score >= 0 ? row.score.toFixed(1) : 'N/A',
           row.verdict,
           details.decision || '',
           row.region,
           row.title,
           row.company,
           row.location,
-          row.jdEnriched ? 'Full JD' : 'Email Snippet',
+          jdSourceLabel,
+          row.atsCoverage ? `${row.atsCoverage.percentage}%` : '',
           row.modelUsed || 'unknown',
           row.url,
           row.oneLineSummary,
@@ -1355,14 +1382,17 @@ export function IngestionHubView({
           <div className="space-y-2 px-3.5 py-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-4">
-                <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
+                <label
+                  className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer"
+                  title="Leave unchecked to fetch full job descriptions before scoring. Checking speeds up scans but marks short snippets as Insufficient Evidence."
+                >
                   <input
                     type="checkbox"
                     checked={fastBatchMode}
                     onChange={(e) => setFastBatchMode(e.target.checked)}
                     className="rounded border-slate-300 dark:border-slate-700 text-sky-600 focus:ring-sky-500"
                   />
-                  <span>Fast batch mode (3× parallel, Flash-Lite first)</span>
+                  <span>Fast snippet mode (skip full-JD web fetch)</span>
                 </label>
                 <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
                   <input
@@ -1828,14 +1858,27 @@ export function IngestionHubView({
                             <ScoreTag score={row.score} verdict={row.verdict} />
                             <div
                               className={`text-[11px] font-medium ${
-                                row.jdEnriched
+                                row.confidenceLevel === 'full_jd' || (!row.confidenceLevel && row.jdEnriched)
                                   ? 'text-emerald-600 dark:text-emerald-400'
                                   : 'text-amber-600 dark:text-amber-400'
                               }`}
                               title={row.jdNote}
                             >
-                              {row.jdEnriched ? 'Full JD' : 'Email Snippet'}
+                              {row.confidenceLevel === 'full_jd'
+                                ? 'Full JD'
+                                : row.confidenceLevel === 'partial_jd'
+                                  ? 'Partial JD'
+                                  : row.confidenceLevel === 'snippet_only'
+                                    ? 'Snippet Only'
+                                    : row.jdEnriched
+                                      ? 'Full JD'
+                                      : 'Email Snippet'}
                             </div>
+                            {row.atsCoverage && row.atsCoverage.totalCount > 0 && (
+                              <div className="text-[10px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                                ATS {row.atsCoverage.percentage}%
+                              </div>
+                            )}
                             {row.modelUsed && (
                               <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 max-w-[170px] truncate" title={row.modelUsed}>
                                 {row.modelUsed}

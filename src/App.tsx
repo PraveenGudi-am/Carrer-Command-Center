@@ -749,6 +749,7 @@ function WorkspaceApp() {
             candidateResumes: candidateResumes.length >= 2 ? candidateResumes : undefined,
             fastBatch: fastMode,
             useJudge,
+            jdEnriched,
           }),
         });
         const evalData = (await evalRes.json()) as {
@@ -804,6 +805,10 @@ function WorkspaceApp() {
             weaknessesAndRisks: fullEval.weaknessesAndRisks,
             evidenceMatrix: fullEval.evidenceMatrix,
             recommendedCandidates: fullEval.recommendedCandidates,
+            confidenceLevel: fullEval.confidenceLevel,
+            eligibilityGates: fullEval.eligibilityGates,
+            atsCoverage: fullEval.atsCoverage,
+            scoringMethod: fullEval.scoringMethod,
           };
           results.push(row);
           options?.onRowComplete?.(row);
@@ -896,6 +901,7 @@ function WorkspaceApp() {
           baseResume,
           candidateResumes: candidateResumes.length >= 2 ? candidateResumes : undefined,
           useJudge: true,
+          jdEnriched: job.rawJd.trim().length >= 900,
         }),
       });
       const data = (await res.json()) as {

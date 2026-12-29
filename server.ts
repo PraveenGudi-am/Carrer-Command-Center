@@ -21,9 +21,15 @@ import {
   MODEL_FAST,
   MODEL_HELIUM,
   getPreferredModels,
-  reconcileEvaluationScore,
   selectJudgeModels,
 } from './src/lib/evaluationLogic.ts';
+import {
+  MIN_REQUIREMENTS_FOR_SCORE,
+  assessJdConfidence,
+  computeDeterministicEvaluation,
+  type ClassifiedRequirementInput,
+  type ExtractedRequirement,
+} from './src/lib/deterministicScoring.ts';
 import {
   buildEvaluationChain,
   extractStructuredJsonText,
@@ -59,11 +65,14 @@ import {
 } from './src/lib/securityGuards.ts';
 import type {
   BaseResume,
+  EligibilityGates,
   FitEvaluation,
   JobPortal,
   JobRecord,
   RecommendedCandidateMatch,
   RegionCode,
+  RequirementCategory,
+  RequirementPriority,
 } from './src/types.ts';
 
 dotenv.config();
@@ -523,13 +532,14 @@ async function startServer() {
     model: string,
     systemInstruction: string,
     prompt: string,
-    timeoutMs = 28000
+    timeoutMs = 28000,
+    maxTokens = 3072
   ): Promise<string> {
     const url = `${cfg.baseUrl}/chat/completions`;
     const bodyBase = {
       model,
-      temperature: 0.15,
-      max_tokens: 2048,
+      temperature: 0,
+      max_tokens: maxTokens,
       messages: [
         { role: 'system', content: systemInstruction },
         { role: 'user', content: prompt },
@@ -581,6 +591,7 @@ async function startServer() {
     geminiSchema: Record<string, unknown>;
     validate: (obj: Record<string, unknown>) => obj is T & Record<string, unknown>;
     timeoutMs?: number;
+    maxTokens?: number;
   }): Promise<{ parsed: T; target: ModelTarget }> {
     const errors: string[] = [];
     for (const target of params.targets) {
@@ -610,7 +621,8 @@ async function startServer() {
             target.model,
             params.systemInstruction,
             params.prompt,
-            params.timeoutMs ?? 28000
+            params.timeoutMs ?? 28000,
+            params.maxTokens ?? 3072
           );
         }
 
@@ -1694,15 +1706,16 @@ Never invent skills or locations not present in the provided resume text.`,
     });
   });
 
-  // 4. Multi-Provider Evaluation Engine (NVIDIA Nemotron + Groq + xAI Grok + Gemini + Cross-Provider LLM-as-Judge)
+  // 4. Deterministic Two-Stage Evaluation Engine ("Let the model classify, and let code score.")
   app.post('/api/jobs/evaluate', requireFirebaseAuth, limitEvaluate, async (req: Request, res: Response) => {
     try {
-      const { job, baseResume, candidateResumes, fastBatch, useJudge } = req.body as {
+      const { job, baseResume, candidateResumes, fastBatch, useJudge, jdEnriched } = req.body as {
         job?: JobRecord;
         baseResume?: BaseResume;
         candidateResumes?: BaseResume[];
         fastBatch?: boolean;
         useJudge?: boolean;
+        jdEnriched?: boolean;
       };
       if (!job || !baseResume) {
         res.status(400).json({ error: 'Both job and region-matched baseResume are required.' });
@@ -1715,19 +1728,9 @@ Never invent skills or locations not present in the provided resume text.`,
         return;
       }
 
-      const configs = resolveProviderConfigs(process.env);
-      const available = await getAvailableCouncilModels(configs);
-      const primaryChain = buildEvaluationChain(available, Boolean(fastBatch));
-      if (primaryChain.length === 0) {
-        // Safety fallback to Gemini list when no keys resolved in cache
-        const fallbackModels = getPreferredModels(Boolean(fastBatch));
-        res.status(503).json({
-          error: `No LLM API key configured (checked NVIDIA_API_KEY, GROQ_API_KEY, XAI_API_KEY, GEMINI_API_KEY; default ${fallbackModels[0]}).`,
-        });
-        return;
-      }
+      const fullJdText = String(job.rawJd || '').trim().slice(0, 30_000);
+      const confidenceLevel = assessJdConfidence(fullJdText, jdEnriched);
 
-      const validVerdicts = new Set(['Strong Fit', 'Stretch', 'Pivot Required', 'Skip']);
       const regionGroupName = getResumeRegionGroup(baseResume);
       const regionGroupKey = regionGroupName.toLowerCase();
 
@@ -1753,342 +1756,523 @@ Never invent skills or locations not present in the provided resume text.`,
       }
       const eligibleCandidates = Array.from(eligibleCandidatesMap.values());
 
-      let selectedResume: BaseResume = baseResume;
-      let recommendedCandidates: RecommendedCandidateMatch[] | undefined;
+      // Return "Insufficient Evidence" immediately for snippet-only JDs rather than inventing a misleading score.
+      if (confidenceLevel === 'snippet_only') {
+        const insufficientDet = computeDeterministicEvaluation({
+          rawJd: fullJdText,
+          fullResumeText: `${baseResume.headerLine || ''}\n${baseResume.markdownContent || ''}`,
+          jdEnriched,
+          classifiedItems: [],
+          eligibilityGates: null,
+        });
+        res.json({
+          evaluation: {
+            regionUsed: baseResume.region,
+            overallScore: -1,
+            verdict: 'Insufficient Evidence' as const,
+            oneLineSummary:
+              'Job description is a short alert snippet only — paste the full JD to compute a reliable, quote-verified score.',
+            seniorityAlignment: 'Not assessed (insufficient JD text).',
+            evidenceMatrix: [],
+            strengths: [],
+            weaknessesAndRisks: [
+              'Full job description could not be loaded automatically; open the job link and paste the full JD text.',
+            ],
+            locationAndVisaCheck: 'Not assessed (insufficient JD text).',
+            modelUsed: 'code:deterministic_v2',
+            scoringMethod: 'deterministic_v2' as const,
+            confidenceLevel: insufficientDet.confidenceLevel,
+            eligibilityGates: insufficientDet.eligibilityGates,
+            scoreBreakdown: insufficientDet.scoreBreakdown,
+            atsCoverage: insufficientDet.atsCoverage,
+            judgeNote: insufficientDet.calibrationNote,
+          },
+        });
+        return;
+      }
 
-      if (eligibleCandidates.length >= 2) {
-        try {
-          type RoleMatchScreen = {
-            matches: Array<{
-              region: string;
-              score: number;
-              verdict: 'Strong Fit' | 'Stretch' | 'Pivot Required' | 'Skip';
-              one_line_reason: string;
-            }>;
-          };
-          const resumeSummaries = eligibleCandidates
-            .map((r, idx) => {
-              const roleLabel = getResumeRoleTrack(r);
-              return `CANDIDATE ${idx + 1}:
-code: ${r.region}
-role_track: ${roleLabel}
-header: ${r.headerLine || 'not specified'}
-resume_excerpt:
-${r.markdownContent.slice(0, 2200)}`;
-            })
-            .join('\n\n---\n\n');
+      const configs = resolveProviderConfigs(process.env);
+      const available = await getAvailableCouncilModels(configs);
+      const primaryChain = buildEvaluationChain(available, Boolean(fastBatch));
+      if (primaryChain.length === 0) {
+        const fallbackModels = getPreferredModels(Boolean(fastBatch));
+        res.status(503).json({
+          error: `No LLM API key configured (checked NVIDIA_API_KEY, GROQ_API_KEY, XAI_API_KEY, GEMINI_API_KEY; default ${fallbackModels[0]}).`,
+        });
+        return;
+      }
 
-          const screenResult = await runCouncilStructuredCall<RoleMatchScreen>({
-            configs,
-            targets: primaryChain,
-            timeoutMs: 18000,
-            systemInstruction: `You are an experienced Hiring Manager comparing multiple role-track resumes owned by the same candidate for the "${regionGroupName}" region.
-Score EVERY provided candidate resume independently on a 1.0–10.0 scale (NOT 0–100) based ONLY on explicit facts inside that resume. Never cross-contaminate skills between resumes.
-Verdict bands: Strong Fit (8.0–10.0), Stretch (6.0–7.9), Pivot Required (3.5–5.9), Skip (1.0–3.4).
-Return ONLY valid JSON with key "matches".`,
-            prompt: `TARGET JOB (${regionGroupName}):
-Title: ${job.title}
-Company: ${job.company}
-Location: ${job.location}
-Portal: ${job.portal}
-JD EXCERPT:
-${job.rawJd.slice(0, 3500)}
+      const validPriorities = new Set<RequirementPriority>(['must', 'nice']);
+      const validCategories = new Set<RequirementCategory>([
+        'skills',
+        'domain',
+        'seniority',
+        'recency',
+        'impact',
+      ]);
+      const validStatuses = new Set(['Strong Match', 'Partial', 'Gap']);
 
-RESUMES IN "${regionGroupName}":
-${resumeSummaries}
+      // STAGE A: Extract JD requirements ONCE from the FULL JD, tagged must/nice + category.
+      // Reusing this exact list across every candidate resume guarantees apples-to-apples ranking.
+      type StageAOutput = {
+        requirements: Array<{
+          requirement: string;
+          priority: RequirementPriority;
+          category: RequirementCategory;
+        }>;
+      };
+
+      const stageAResult = await runCouncilStructuredCall<StageAOutput>({
+        configs,
+        targets: primaryChain,
+        timeoutMs: 26000,
+        maxTokens: 2048,
+        systemInstruction: `You are an expert technical recruiter extracting structured, verifiable job requirements from a full job description.
+RULES:
+1. Extract 5 to 15 concrete, atomic requirements directly from the job description. Do NOT invent requirements not in the JD.
+2. Tag each requirement's priority strictly:
+   - "must": explicitly required, core skill, mandatory years, mandatory domain, or non-negotiable qualification.
+   - "nice": preferred, bonus, plus, desirable, or "nice to have".
+3. Tag each requirement's category strictly:
+   - "skills": technical tools, languages, frameworks, architectures, certifications.
+   - "domain": industry/product domain expertise (e.g., automotive, fintech, healthcare, B2B SaaS).
+   - "seniority": years of experience, leadership scope, staff/principal/manager level.
+   - "recency": recent/current hands-on delivery or modern stack expectations.
+   - "impact": measurable outcomes, production launches, revenue/cost/scale ownership.
+4. Return ONLY valid JSON with key "requirements".`,
+        prompt: `JOB TITLE: ${job.title}
+COMPANY: ${job.company}
+LOCATION: ${job.location}
+PORTAL: ${job.portal}
+
+FULL JOB DESCRIPTION:
+${fullJdText}
 
 Return ONLY JSON:
 {
-  "matches": [
+  "requirements": [
     {
-      "region": "<exact code from above>",
-      "score": <number 1.0 to 10.0>,
-      "verdict": "Strong Fit" | "Stretch" | "Pivot Required" | "Skip",
-      "one_line_reason": "<concise 1-sentence reason>"
+      "requirement": "<concise verifiable requirement>",
+      "priority": "must" | "nice",
+      "category": "skills" | "domain" | "seniority" | "recency" | "impact"
     }
   ]
 }`,
-            geminiSchema: {
-              type: 'object',
-              properties: {
-                matches: {
-                  type: 'array',
-                  items: {
-                    type: 'object',
-                    properties: {
-                      region: { type: 'string' },
-                      score: { type: 'number', minimum: 1, maximum: 10 },
-                      verdict: {
-                        type: 'string',
-                        enum: ['Strong Fit', 'Stretch', 'Pivot Required', 'Skip'],
-                      },
-                      one_line_reason: { type: 'string' },
-                    },
-                    required: ['region', 'score', 'verdict', 'one_line_reason'],
+        geminiSchema: {
+          type: 'object',
+          properties: {
+            requirements: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  requirement: { type: 'string' },
+                  priority: { type: 'string', enum: ['must', 'nice'] },
+                  category: {
+                    type: 'string',
+                    enum: ['skills', 'domain', 'seniority', 'recency', 'impact'],
                   },
                 },
+                required: ['requirement', 'priority', 'category'],
               },
-              required: ['matches'],
             },
-            validate: (obj): obj is RoleMatchScreen & Record<string, unknown> =>
-              Array.isArray(obj.matches) && obj.matches.length > 0,
-          });
+          },
+          required: ['requirements'],
+        },
+        validate: (obj): obj is StageAOutput & Record<string, unknown> =>
+          Array.isArray(obj.requirements),
+      });
 
-          const byRegion = new Map<RegionCode, RecommendedCandidateMatch>();
-          for (const m of screenResult.parsed.matches) {
-            const matchedResume = eligibleCandidatesMap.get(String(m.region));
-            if (!matchedResume) continue;
-            const rawScore = Number(m.score);
-            const normalizedScore = Number.isFinite(rawScore)
-              ? Math.max(1, Math.min(10, Number((rawScore > 10 ? rawScore / 10 : rawScore).toFixed(1))))
-              : 5;
-            const safeVerdict: Exclude<FitEvaluation['verdict'], 'Pending'> = validVerdicts.has(m.verdict)
-              ? (m.verdict as FitEvaluation['verdict'])
-              : normalizedScore >= 8
-                ? 'Strong Fit'
-                : normalizedScore >= 6
-                  ? 'Stretch'
-                  : normalizedScore >= 3.5
-                    ? 'Pivot Required'
-                    : 'Skip';
-            byRegion.set(matchedResume.region, {
-              region: matchedResume.region,
-              label: getResumeRoleTrack(matchedResume),
-              score: normalizedScore,
-              verdict: safeVerdict,
-              oneLineReason: String(m.one_line_reason || '').trim().slice(0, 260),
-            });
-          }
+      const extractedRequirements: ExtractedRequirement[] = stageAResult.parsed.requirements
+        .filter((r) => r && typeof r.requirement === 'string' && r.requirement.trim().length >= 4)
+        .slice(0, 15)
+        .map((r) => ({
+          requirement: r.requirement.trim().slice(0, 260),
+          priority: validPriorities.has(r.priority) ? r.priority : 'must',
+          category: validCategories.has(r.category) ? r.category : 'skills',
+        }));
 
-          if (byRegion.size > 0) {
-            const ranked = Array.from(byRegion.values()).sort((a, b) => b.score - a.score);
-            recommendedCandidates = ranked.slice(0, 10);
-            // Auto-select the best-fit resume unless the user manually locked a specific profile.
-            if (!job.regionOverride) {
-              const bestResume = eligibleCandidatesMap.get(ranked[0].region);
-              if (bestResume) {
-                selectedResume = bestResume;
-              }
-            }
-          }
-        } catch {
-          // Graceful fallback: evaluate strictly against the passed baseResume.
-        }
+      const pinnedPrimaryTarget = stageAResult.target;
+      const consistentChain: ModelTarget[] = [
+        pinnedPrimaryTarget,
+        ...primaryChain.filter(
+          (t) => t.provider !== pinnedPrimaryTarget.provider || t.model !== pinnedPrimaryTarget.model
+        ),
+      ];
+
+      if (extractedRequirements.length < MIN_REQUIREMENTS_FOR_SCORE) {
+        const insufficientDet = computeDeterministicEvaluation({
+          rawJd: fullJdText,
+          fullResumeText: `${baseResume.headerLine || ''}\n${baseResume.markdownContent || ''}`,
+          jdEnriched,
+          classifiedItems: extractedRequirements.map((r) => ({
+            ...r,
+            status: 'Gap' as const,
+            resume_quote: '',
+            notes: 'Insufficient requirements in JD.',
+          })),
+          eligibilityGates: null,
+        });
+        res.json({
+          evaluation: {
+            regionUsed: baseResume.region,
+            overallScore: -1,
+            verdict: 'Insufficient Evidence' as const,
+            oneLineSummary: `Only ${extractedRequirements.length} verifiable requirement(s) found in this JD (minimum ${MIN_REQUIREMENTS_FOR_SCORE} required for a score).`,
+            seniorityAlignment: 'Not assessed (insufficient JD requirements).',
+            evidenceMatrix: insufficientDet.evidenceMatrix,
+            strengths: [],
+            weaknessesAndRisks: [
+              'JD contains fewer than 3 concrete requirements — paste the complete posting before evaluating.',
+            ],
+            locationAndVisaCheck: 'Not assessed.',
+            modelUsed: formatModelUsed(pinnedPrimaryTarget.provider, pinnedPrimaryTarget.model),
+            scoringMethod: 'deterministic_v2' as const,
+            confidenceLevel: insufficientDet.confidenceLevel,
+            eligibilityGates: insufficientDet.eligibilityGates,
+            scoreBreakdown: insufficientDet.scoreBreakdown,
+            atsCoverage: insufficientDet.atsCoverage,
+            judgeNote: insufficientDet.calibrationNote,
+          },
+        });
+        return;
       }
 
-      const profileLabel = getProfileDisplayLabel(selectedResume);
-      const systemInstruction = `You are a candid, experienced Hiring Manager evaluating candidate fit for the target role.
-STRICT NON-HALLUCINATION GUARDRAIL:
-1. Evaluate ONLY against the provided "${profileLabel}" base resume.
-2. NEVER invent, infer, or hallucinate skills, tools, metrics, languages, or years of experience not explicitly stated in the base resume.
-3. If a JD requirement lacks explicit evidence or numeric metrics in the resume, mark it "Partial" or "Gap" and explicitly include "[NEED INPUT]" in the notes where user confirmation is required.
-4. Check location/remote/work-authorization compatibility specifically against the profile header ("${selectedResume.headerLine || 'not specified'}").
-
-STRICT 1.0–10.0 SCORING RUBRIC (DO NOT USE A 0–100 SCALE):
-- 8.0–10.0 ("Strong Fit"): Direct domain, technical/functional stack, seniority, and location alignment. Reserve 9.5–10.0 ONLY for near-exact JDs matching almost every requirement.
-- 6.0–7.9 ("Stretch"): Core fundamentals align with 1–2 notable gaps or adjacent domain transition.
-- 3.5–5.9 ("Pivot Required"): Strong seniority/background, but a major domain, stack, or role-track mismatch.
-- 1.0–3.4 ("Skip"): Unrelated field or missing core must-have requirements.
-Your overall_score MUST be a decimal between 1.0 and 10.0 matching both the verdict band and the ratio of Strong Match / Partial / Gap items in evidence_matrix.
-Return ONLY a valid JSON object matching the exact keys required below (no markdown prose outside JSON).`;
-
-      const prompt = `TARGET JOB:
-Title: ${job.title}
-Company: ${job.company}
-Location: ${job.location}
-Portal: ${job.portal}
-Target Region Profile: ${selectedResume.region} (${profileLabel})
-
-JOB DESCRIPTION:
-${job.rawJd}
-
-BASE RESUME (${selectedResume.region} - ${selectedResume.fileName}):
-Header: ${selectedResume.headerLine}
-${selectedResume.markdownContent}
-
-Return ONLY a JSON object with these exact keys:
-{
-  "overall_score": <number between 1.0 and 10.0, NEVER 0-100>,
-  "verdict": "Strong Fit" | "Stretch" | "Pivot Required" | "Skip",
-  "one_line_summary": "<string>",
-  "seniority_alignment": "<string>",
-  "evidence_matrix": [
-    { "requirement": "<string>", "status": "Strong Match" | "Partial" | "Gap", "resume_evidence": "<string>", "notes": "<string>" }
-  ],
-  "strengths": ["<string>"],
-  "weaknesses_and_risks": ["<string>"],
-  "location_and_visa_check": "<string>"
-}`;
-
-      const evalSchema = {
-        type: 'object',
-        properties: {
-          overall_score: {
-            type: 'number',
-            minimum: 1,
-            maximum: 10,
-            description:
-              'Fit score strictly on a 1.0 to 10.0 scale (NOT 0–100). Must match verdict band: Strong Fit 8.0–10.0, Stretch 6.0–7.9, Pivot Required 3.5–5.9, Skip 1.0–3.4.',
-          },
-          verdict: {
-            type: 'string',
-            enum: ['Strong Fit', 'Stretch', 'Pivot Required', 'Skip'],
-          },
-          one_line_summary: { type: 'string' },
-          seniority_alignment: { type: 'string' },
-          evidence_matrix: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                requirement: { type: 'string' },
-                status: {
-                  type: 'string',
-                  enum: ['Strong Match', 'Partial', 'Gap'],
-                },
-                resume_evidence: { type: 'string' },
-                notes: { type: 'string' },
-              },
-              required: ['requirement', 'status', 'resume_evidence', 'notes'],
-            },
-          },
-          strengths: { type: 'array', items: { type: 'string' } },
-          weaknesses_and_risks: { type: 'array', items: { type: 'string' } },
-          location_and_visa_check: { type: 'string' },
-        },
-        required: [
-          'overall_score',
-          'verdict',
-          'one_line_summary',
-          'seniority_alignment',
-          'evidence_matrix',
-          'strengths',
-          'weaknesses_and_risks',
-          'location_and_visa_check',
-        ],
-      };
-
-      type RawEval = {
-        overall_score: number;
-        verdict: 'Strong Fit' | 'Stretch' | 'Pivot Required' | 'Skip';
+      // STAGE B: Classify the EXACT SAME requirement list against the FULL text of EVERY candidate resume
+      // (up to 50,000 chars — NO 2,200-char truncation!). Code verifies quotes and calculates the final score.
+      type StageBOutput = {
+        items: Array<{
+          id: number;
+          status: 'Strong Match' | 'Partial' | 'Gap';
+          resume_quote: string;
+          notes: string;
+        }>;
+        eligibility_gates: {
+          workPermit: { status: 'pass' | 'fail' | 'unknown'; reason: string };
+          location: { status: 'pass' | 'fail' | 'unknown'; reason: string };
+          language: { status: 'pass' | 'fail' | 'unknown'; reason: string };
+        };
         one_line_summary: string;
         seniority_alignment: string;
-        evidence_matrix: FitEvaluation['evidenceMatrix'];
         strengths: string[];
         weaknesses_and_risks: string[];
         location_and_visa_check: string;
       };
 
-      const primaryResult = await runCouncilStructuredCall<RawEval>({
-        configs,
-        targets: primaryChain,
-        systemInstruction,
-        prompt,
-        geminiSchema: evalSchema,
-        validate: (obj): obj is RawEval & Record<string, unknown> =>
-          typeof obj.overall_score === 'number' &&
-          typeof obj.verdict === 'string' &&
-          validVerdicts.has(obj.verdict) &&
-          typeof obj.one_line_summary === 'string' &&
-          Array.isArray(obj.evidence_matrix),
-      });
+      const numberedRequirementsBlock = extractedRequirements
+        .map((r, idx) => `${idx + 1}. [${r.priority.toUpperCase()} | ${r.category}] ${r.requirement}`)
+        .join('\n');
 
-      const raw = primaryResult.parsed;
-      const evidenceMatrix = (raw.evidence_matrix || []).slice(0, 12);
-      const stage1 = reconcileEvaluationScore({
-        rawScore: raw.overall_score,
-        verdict: raw.verdict,
-        evidenceMatrix,
-      });
+      const evaluateCandidate = async (candidate: BaseResume) => {
+        const profileLabel = getProfileDisplayLabel(candidate);
+        const fullResumeText = candidate.markdownContent.slice(0, 50_000);
+        const combinedResumeForVerify = `${candidate.headerLine || ''}\n${fullResumeText}`;
 
-      let finalScore = stage1.score;
-      let finalVerdict = stage1.verdict;
-      const notes: string[] = [];
-      if (stage1.calibrationNote) {
-        notes.push(`Auto-calibrated: ${stage1.calibrationNote}`);
+        const stageBRes = await runCouncilStructuredCall<StageBOutput>({
+          configs,
+          targets: consistentChain,
+          timeoutMs: 32000,
+          maxTokens: 3500,
+          systemInstruction: `You are a strict evidence classifier auditing ONE candidate resume ("${profileLabel}") against a fixed numbered list of job requirements.
+DO NOT assign an overall score or verdict — deterministic code calculates the score from your verified quotes.
+STRICT VERBATIM QUOTE RULES:
+1. For EVERY requirement id 1..${extractedRequirements.length}, classify status as "Strong Match", "Partial", or "Gap".
+2. If status is "Strong Match" or "Partial", "resume_quote" MUST be copied VERBATIM character-for-character from the BASE RESUME or HEADER below. Do NOT paraphrase, combine unrelated sentences, or invent metrics. Code checks your quote verbatim and automatically downgrades unverified claims to "Gap".
+3. If no exact quote exists in the resume, set status to "Gap", resume_quote to "", and include "[NEED INPUT]" in notes.
+4. Assess eligibility gates strictly against the JD and candidate HEADER ("${candidate.headerLine || 'not specified'}"):
+   - workPermit: "pass" (authorized or sponsorship offered), "fail" (explicitly requires permit candidate lacks / no sponsorship), or "unknown".
+   - location: "pass" (matches city/country/remote), "fail" (explicitly incompatible onsite location), or "unknown".
+   - language: "pass" (meets mandatory spoken language), "fail" (explicitly missing mandatory language such as fluent German/C1), or "unknown".
+5. Return ONLY valid JSON matching the required keys.`,
+          prompt: `TARGET JOB:
+Title: ${job.title}
+Company: ${job.company}
+Location: ${job.location}
+Portal: ${job.portal}
+
+JOB DESCRIPTION (context for eligibility & nuance):
+${fullJdText.slice(0, 16_000)}
+
+FIXED REQUIREMENTS TO CLASSIFY (1..${extractedRequirements.length}):
+${numberedRequirementsBlock}
+
+CANDIDATE BASE RESUME (${candidate.region} - ${candidate.fileName}):
+Header: ${candidate.headerLine || 'not specified'}
+${fullResumeText}
+
+Return ONLY JSON:
+{
+  "items": [
+    {
+      "id": <1..${extractedRequirements.length}>,
+      "status": "Strong Match" | "Partial" | "Gap",
+      "resume_quote": "<exact verbatim substring from resume/header, or empty string for Gap>",
+      "notes": "<concise note; include [NEED INPUT] when missing>"
+    }
+  ],
+  "eligibility_gates": {
+    "workPermit": { "status": "pass" | "fail" | "unknown", "reason": "<concise reason>" },
+    "location": { "status": "pass" | "fail" | "unknown", "reason": "<concise reason>" },
+    "language": { "status": "pass" | "fail" | "unknown", "reason": "<concise reason>" }
+  },
+  "one_line_summary": "<candid 1-sentence fit summary>",
+  "seniority_alignment": "<concise seniority alignment>",
+  "strengths": ["<strength grounded in resume>"],
+  "weaknesses_and_risks": ["<real gap or risk>"],
+  "location_and_visa_check": "<concise combined location/permit/language check>"
+}`,
+          geminiSchema: {
+            type: 'object',
+            properties: {
+              items: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: { type: 'integer', minimum: 1 },
+                    status: { type: 'string', enum: ['Strong Match', 'Partial', 'Gap'] },
+                    resume_quote: { type: 'string' },
+                    notes: { type: 'string' },
+                  },
+                  required: ['id', 'status', 'resume_quote', 'notes'],
+                },
+              },
+              eligibility_gates: {
+                type: 'object',
+                properties: {
+                  workPermit: {
+                    type: 'object',
+                    properties: {
+                      status: { type: 'string', enum: ['pass', 'fail', 'unknown'] },
+                      reason: { type: 'string' },
+                    },
+                    required: ['status', 'reason'],
+                  },
+                  location: {
+                    type: 'object',
+                    properties: {
+                      status: { type: 'string', enum: ['pass', 'fail', 'unknown'] },
+                      reason: { type: 'string' },
+                    },
+                    required: ['status', 'reason'],
+                  },
+                  language: {
+                    type: 'object',
+                    properties: {
+                      status: { type: 'string', enum: ['pass', 'fail', 'unknown'] },
+                      reason: { type: 'string' },
+                    },
+                    required: ['status', 'reason'],
+                  },
+                },
+                required: ['workPermit', 'location', 'language'],
+              },
+              one_line_summary: { type: 'string' },
+              seniority_alignment: { type: 'string' },
+              strengths: { type: 'array', items: { type: 'string' } },
+              weaknesses_and_risks: { type: 'array', items: { type: 'string' } },
+              location_and_visa_check: { type: 'string' },
+            },
+            required: [
+              'items',
+              'eligibility_gates',
+              'one_line_summary',
+              'seniority_alignment',
+              'strengths',
+              'weaknesses_and_risks',
+              'location_and_visa_check',
+            ],
+          },
+          validate: (obj): obj is StageBOutput & Record<string, unknown> =>
+            Array.isArray(obj.items) &&
+            obj.items.length > 0 &&
+            typeof obj.one_line_summary === 'string' &&
+            typeof obj.eligibility_gates === 'object' &&
+            obj.eligibility_gates !== null,
+        });
+
+        const byId = new Map<number, StageBOutput['items'][number]>();
+        for (const it of stageBRes.parsed.items) {
+          const idx = Number(it.id);
+          if (Number.isInteger(idx) && idx >= 1 && idx <= extractedRequirements.length) {
+            byId.set(idx, it);
+          }
+        }
+
+        // Preserve EVERY Stage-A requirement with its locked priority & category; missing classifications default to Gap.
+        const classifiedItems: ClassifiedRequirementInput[] = extractedRequirements.map((reqItem, i) => {
+          const matched = byId.get(i + 1);
+          const safeStatus =
+            matched && validStatuses.has(matched.status)
+              ? (matched.status as ClassifiedRequirementInput['status'])
+              : 'Gap';
+          return {
+            requirement: reqItem.requirement,
+            priority: reqItem.priority,
+            category: reqItem.category,
+            status: safeStatus,
+            resume_quote: matched ? String(matched.resume_quote || '') : '',
+            notes: matched ? String(matched.notes || '') : '[NEED INPUT] Not returned by classifier.',
+          };
+        });
+
+        const det = computeDeterministicEvaluation({
+          rawJd: fullJdText,
+          fullResumeText: combinedResumeForVerify,
+          jdEnriched,
+          classifiedItems,
+          eligibilityGates: stageBRes.parsed.eligibility_gates as Partial<EligibilityGates>,
+        });
+
+        return {
+          candidate,
+          raw: stageBRes.parsed,
+          det,
+          target: stageBRes.target,
+        };
+      };
+
+      // Evaluate ALL eligible resumes in the region group with bounded concurrency of 3 so every score is apples-to-apples.
+      type CandidateEvalResult = Awaited<ReturnType<typeof evaluateCandidate>>;
+      const candidateResults: CandidateEvalResult[] = [];
+      const queue = [...eligibleCandidates];
+      const concurrency = Math.min(3, queue.length);
+      const workers = Array.from({ length: concurrency }, async () => {
+        while (queue.length > 0) {
+          const next = queue.shift();
+          if (!next) break;
+          try {
+            const evaluated = await evaluateCandidate(next);
+            candidateResults.push(evaluated);
+          } catch {
+            // If a sibling resume fails transiently, keep remaining candidates; baseResume failure handled below.
+          }
+        }
+      });
+      await Promise.all(workers);
+
+      if (candidateResults.length === 0) {
+        // Retry baseResume once directly so errors bubble clearly if provider failed.
+        candidateResults.push(await evaluateCandidate(baseResume));
       }
 
-      if (useJudge) {
+      // Rank strictly descending by pure deterministic score (-1 last).
+      const rankedResults = [...candidateResults].sort((a, b) => b.det.score - a.det.score);
+      const winner = job.regionOverride
+        ? rankedResults.find((r) => r.candidate.region === baseResume.region) || rankedResults[0]
+        : rankedResults[0];
+
+      const recommendedCandidates: RecommendedCandidateMatch[] | undefined =
+        rankedResults.length >= 2
+          ? rankedResults.slice(0, 10).map((r) => ({
+              region: r.candidate.region,
+              label: getResumeRoleTrack(r.candidate),
+              score: r.det.score,
+              verdict: r.det.verdict,
+              oneLineReason: String(r.raw.one_line_summary || '').trim().slice(0, 260),
+            }))
+          : undefined;
+
+      const notes: string[] = [];
+      if (winner.det.calibrationNote) {
+        notes.push(winner.det.calibrationNote);
+      }
+      if (winner.det.verifiedQuotesCount > 0 || winner.det.unverifiedQuotesCount > 0) {
+        notes.push(
+          `Quotes verified: ${winner.det.verifiedQuotesCount}/${winner.det.verifiedQuotesCount + winner.det.unverifiedQuotesCount}`
+        );
+      }
+      if (rankedResults.length >= 2) {
+        notes.push(
+          `Apples-to-apples ranking across ${rankedResults.length} resumes using identical ${extractedRequirements.length}-requirement rubric`
+        );
+      }
+
+      // STAGE C: Cross-Provider Judge now receives the FULL winning resume + FULL JD + evidence matrix.
+      // It audits claim accuracy WITHOUT ever overriding or inflating the deterministic code score.
+      if (useJudge && winner.det.score >= 1) {
         const judgeChain = selectCrossProviderJudgeChain(
-          primaryResult.target,
+          winner.target,
           available,
           Boolean(fastBatch)
         );
-        // Keep legacy Gemini-only fallback note helper unused-free if no alternate targets
         if (judgeChain.length === 0) {
-          const fallbackJudgeModels = selectJudgeModels(primaryResult.target.model, Boolean(fastBatch));
+          const fallbackJudgeModels = selectJudgeModels(winner.target.model, Boolean(fastBatch));
           if (fallbackJudgeModels.length > 0 && configs.gemini) {
             judgeChain.push({ provider: 'gemini', model: fallbackJudgeModels[0] });
           }
         }
         if (judgeChain.length > 0) {
           try {
-            type JudgeEval = {
-              adjusted_score: number;
-              adjusted_verdict: 'Strong Fit' | 'Stretch' | 'Pivot Required' | 'Skip';
+            type JudgeAudit = {
               agreement: boolean;
+              disputed_indices: number[];
               judge_note: string;
             };
-            const judgeRes = await runCouncilStructuredCall<JudgeEval>({
+            const matrixForJudge = winner.det.evidenceMatrix
+              .map(
+                (m, idx) =>
+                  `${idx + 1}. [${m.priority || 'must'}|${m.category || 'skills'}] ${m.requirement} => ${m.status} (quoteVerified=${Boolean(m.quoteVerified)}, quote="${(m.resume_evidence || '').slice(0, 220)}")`
+              )
+              .join('\n');
+
+            const judgeRes = await runCouncilStructuredCall<JudgeAudit>({
               configs,
               targets: judgeChain.slice(0, 3),
-              timeoutMs: 20000,
-              systemInstruction: `You are an independent Hiring Calibration Judge auditing another AI provider's candidate-fit evaluation.
-STRICT 1.0–10.0 SCALE (never 0–100):
-- 8.0–10.0: Strong Fit (reserve 9.5–10.0 for near-exact JDs)
-- 6.0–7.9: Stretch
-- 3.5–5.9: Pivot Required
-- 1.0–3.4: Skip
-Be blunt and penalize inflated scores when the evidence matrix shows major Gaps.
-Return ONLY valid JSON with keys: adjusted_score, adjusted_verdict, agreement, judge_note.`,
+              timeoutMs: 25000,
+              maxTokens: 1200,
+              systemInstruction: `You are an independent Hiring Auditor verifying whether a candidate's quote-matched evidence matrix accurately represents the FULL resume against the FULL job description.
+Check specifically for:
+1. Context mismatches (e.g., quote is from a short hobby/course instead of senior work, or wrong technology version).
+2. Overclaimed Strong Matches that should actually be Partial or Gap.
+3. Missed hard blockers in work permit, location, or language.
+Do NOT invent a new numeric score. Return ONLY valid JSON with keys: agreement, disputed_indices, judge_note.`,
               prompt: `JOB: ${job.title} @ ${job.company} (${job.location})
-JD EXCERPT: ${job.rawJd.slice(0, 4000)}
-CANDIDATE HEADER: ${selectedResume.headerLine}
-PRIMARY MODEL (${formatModelUsed(primaryResult.target.provider, primaryResult.target.model)}) RESULT:
-Score: ${finalScore.toFixed(1)}/10 | Verdict: ${finalVerdict}
-Summary: ${raw.one_line_summary}
-Evidence Matrix: ${JSON.stringify(evidenceMatrix)}
+DETERMINISTIC SCORE: ${winner.det.score.toFixed(1)}/10 (${winner.det.verdict})
+
+FULL JOB DESCRIPTION:
+${fullJdText.slice(0, 15_000)}
+
+FULL CANDIDATE RESUME (${winner.candidate.region} - ${winner.candidate.fileName}):
+Header: ${winner.candidate.headerLine || 'not specified'}
+${winner.candidate.markdownContent.slice(0, 30_000)}
+
+EVIDENCE MATRIX TO AUDIT:
+${matrixForJudge}
 
 Return ONLY JSON:
 {
-  "adjusted_score": <number 1.0-10.0>,
-  "adjusted_verdict": "Strong Fit" | "Stretch" | "Pivot Required" | "Skip",
   "agreement": <boolean>,
-  "judge_note": "<one concise sentence>"
+  "disputed_indices": [<1-based requirement numbers where status looks overstated or out-of-context>],
+  "judge_note": "<one crisp sentence highlighting any concern or confirming alignment>"
 }`,
               geminiSchema: {
                 type: 'object',
                 properties: {
-                  adjusted_score: { type: 'number', minimum: 1, maximum: 10 },
-                  adjusted_verdict: {
-                    type: 'string',
-                    enum: ['Strong Fit', 'Stretch', 'Pivot Required', 'Skip'],
-                  },
                   agreement: { type: 'boolean' },
+                  disputed_indices: { type: 'array', items: { type: 'integer' } },
                   judge_note: { type: 'string' },
                 },
-                required: ['adjusted_score', 'adjusted_verdict', 'agreement', 'judge_note'],
+                required: ['agreement', 'disputed_indices', 'judge_note'],
               },
-              validate: (obj): obj is JudgeEval & Record<string, unknown> =>
-                typeof obj.adjusted_score === 'number' &&
-                typeof obj.adjusted_verdict === 'string' &&
-                validVerdicts.has(obj.adjusted_verdict) &&
-                typeof obj.agreement === 'boolean',
+              validate: (obj): obj is JudgeAudit & Record<string, unknown> =>
+                typeof obj.agreement === 'boolean' &&
+                Array.isArray(obj.disputed_indices) &&
+                typeof obj.judge_note === 'string',
             });
 
-            const judgeJson = judgeRes.parsed;
-            const stage2 = reconcileEvaluationScore({
-              rawScore: judgeJson.adjusted_score,
-              verdict: judgeJson.adjusted_verdict,
-              evidenceMatrix,
-            });
-            finalScore = stage2.score;
-            finalVerdict = stage2.verdict;
             const judgeTag = formatModelUsed(judgeRes.target.provider, judgeRes.target.model);
-            const prefix = judgeJson.agreement
-              ? `Judge (${judgeTag}) agreed`
-              : `Judge (${judgeTag}) adjusted ${stage1.score.toFixed(1)} → ${stage2.score.toFixed(1)}`;
-            notes.push(`${prefix}: ${judgeJson.judge_note || 'Reviewed against rubric.'}`);
+            const disputed = (judgeRes.parsed.disputed_indices || [])
+              .filter((n) => Number.isInteger(n) && n >= 1 && n <= winner.det.evidenceMatrix.length)
+              .slice(0, 10);
+            if (judgeRes.parsed.agreement && disputed.length === 0) {
+              notes.push(`Judge (${judgeTag}) verified full resume: ${judgeRes.parsed.judge_note.trim()}`);
+            } else {
+              const disputeLabel = disputed.length > 0 ? ` [#${disputed.join(', #')}]` : '';
+              notes.push(
+                `Judge (${judgeTag}) flagged concern${disputeLabel}: ${judgeRes.parsed.judge_note.trim()}`
+              );
+            }
           } catch {
             notes.push('Judge skipped (second provider unavailable or quota reached).');
           }
@@ -2096,55 +2280,35 @@ Return ONLY JSON:
       }
 
       const grounding = auditResumeGrounding({
-        resumeText: selectedResume.markdownContent || '',
-        oneLineSummary: raw.one_line_summary,
-        evidenceMatrix,
-        region: selectedResume.region,
+        resumeText: `${winner.candidate.headerLine || ''}\n${winner.candidate.markdownContent || ''}`,
+        oneLineSummary: winner.raw.one_line_summary,
+        evidenceMatrix: winner.det.evidenceMatrix,
+        region: winner.candidate.region,
       });
       if (grounding.warningNote) {
         notes.push(grounding.warningNote);
       }
 
-      // Sync the deeply evaluated resume's final calibrated score inside recommendedCandidates.
-      let finalRecommended: RecommendedCandidateMatch[] | undefined;
-      if (recommendedCandidates && recommendedCandidates.length > 0) {
-        const synced = recommendedCandidates.map((item) =>
-          item.region === selectedResume.region
-            ? {
-                ...item,
-                score: finalScore,
-                verdict: finalVerdict,
-                label: getResumeRoleTrack(selectedResume),
-              }
-            : item
-        );
-        if (!synced.some((item) => item.region === selectedResume.region)) {
-          synced.push({
-            region: selectedResume.region,
-            label: getResumeRoleTrack(selectedResume),
-            score: finalScore,
-            verdict: finalVerdict,
-            oneLineReason: raw.one_line_summary.slice(0, 260),
-          });
-        }
-        finalRecommended = synced.sort((a, b) => b.score - a.score).slice(0, 10);
-      }
-
       res.json({
         evaluation: {
-          regionUsed: selectedResume.region,
-          overallScore: finalScore,
-          verdict: finalVerdict,
-          oneLineSummary: raw.one_line_summary,
-          seniorityAlignment: raw.seniority_alignment,
-          evidenceMatrix,
-          strengths: (raw.strengths || []).slice(0, 10),
-          weaknessesAndRisks: (raw.weaknesses_and_risks || []).slice(0, 10),
-          locationAndVisaCheck: raw.location_and_visa_check,
-          modelUsed: formatModelUsed(primaryResult.target.provider, primaryResult.target.model),
+          regionUsed: winner.candidate.region,
+          overallScore: winner.det.score,
+          verdict: winner.det.verdict,
+          oneLineSummary: winner.raw.one_line_summary,
+          seniorityAlignment: winner.raw.seniority_alignment,
+          evidenceMatrix: winner.det.evidenceMatrix,
+          strengths: (winner.raw.strengths || []).slice(0, 10),
+          weaknessesAndRisks: (winner.raw.weaknesses_and_risks || []).slice(0, 10),
+          locationAndVisaCheck: winner.raw.location_and_visa_check,
+          modelUsed: formatModelUsed(winner.target.provider, winner.target.model),
+          scoringMethod: 'deterministic_v2' as const,
+          confidenceLevel: winner.det.confidenceLevel,
+          eligibilityGates: winner.det.eligibilityGates,
+          scoreBreakdown: winner.det.scoreBreakdown,
+          atsCoverage: winner.det.atsCoverage,
           ...(notes.length > 0 ? { judgeNote: notes.join(' | ').slice(0, 1000) } : {}),
-          ...(finalRecommended && finalRecommended.length > 0
-            ? { recommendedCandidates: finalRecommended }
+          ...(recommendedCandidates && recommendedCandidates.length > 0
+            ? { recommendedCandidates }
             : {}),
         },
       });

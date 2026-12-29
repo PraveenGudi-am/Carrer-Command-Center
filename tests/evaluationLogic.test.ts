@@ -43,87 +43,82 @@ describe('VERDICT_BANDS & verdictForScore', () => {
   });
 });
 
-describe('reconcileEvaluationScore (Stage-1 Deterministic Judge)', () => {
-  it('normalizes accidental 0–100 score scales before verdict check', () => {
-    // 1 Strong + 1 Partial + 4 Gap = ratio 0.25; matrixCap = 3.6; maxAllowed = 4.6 (keeps 4.5)
+describe('reconcileEvaluationScore (Strict Deterministic Evidence Engine)', () => {
+  it('fixes bug #1: 2 requirements, both gaps, model says 9 -> returns 1.0 Skip', () => {
+    const res = reconcileEvaluationScore({
+      rawScore: 9,
+      verdict: 'Strong Fit',
+      evidenceMatrix: makeMatrix(['Gap', 'Gap']),
+    });
+    assert.equal(res.score, 1.0);
+    assert.equal(res.verdict, 'Skip');
+    assert.ok(res.adjustments.length > 0);
+  });
+
+  it('fixes bug #2: 6 matches + 2 must-have gaps, model says 9 -> caps <= 5.9 Pivot Required', () => {
+    const matrix: EvidenceMatrixItem[] = [
+      ...makeMatrix(['Strong Match', 'Strong Match', 'Strong Match', 'Strong Match', 'Strong Match', 'Strong Match']).map(
+        (m) => ({ ...m, priority: 'must' as const })
+      ),
+      ...makeMatrix(['Gap', 'Gap']).map((m) => ({ ...m, priority: 'must' as const })),
+    ];
+    const res = reconcileEvaluationScore({
+      rawScore: 9,
+      verdict: 'Strong Fit',
+      evidenceMatrix: matrix,
+    });
+    assert.ok(res.score <= 5.9, `Expected <= 5.9, got ${res.score}`);
+    assert.equal(res.verdict, 'Pivot Required');
+    assert.ok(res.adjustments.some((a) => a.toLowerCase().includes('must-have')));
+  });
+
+  it('fixes bug #3: missing score with verdict "Strong Fit" -> defaults 5.0 Pivot Required', () => {
+    const res = reconcileEvaluationScore({
+      rawScore: Number.NaN,
+      verdict: 'Strong Fit',
+      evidenceMatrix: [],
+    });
+    assert.equal(res.score, 5.0);
+    assert.equal(res.verdict, 'Pivot Required');
+    assert.ok(res.adjustments.length > 0);
+  });
+
+  it('fixes bug #4: all 8 matched, model verdict "Skip", score 9.5 -> returns 10.0 Strong Fit', () => {
+    const res = reconcileEvaluationScore({
+      rawScore: 9.5,
+      verdict: 'Skip',
+      evidenceMatrix: makeMatrix([
+        'Strong Match', 'Strong Match', 'Strong Match', 'Strong Match',
+        'Strong Match', 'Strong Match', 'Strong Match', 'Strong Match',
+      ]),
+    });
+    assert.equal(res.score, 10.0);
+    assert.equal(res.verdict, 'Strong Fit');
+    assert.ok(res.adjustments.some((a) => a.includes('overrode model verdict')));
+  });
+
+  it('normalizes accidental 0–100 scale and sets score deterministically from evidence', () => {
+    // 1 Strong + 1 Partial + 4 Gap = ratio 1.5/6 = 0.25 -> 1 + 9*0.25 = 3.25 -> 3.3 Skip
     const res = reconcileEvaluationScore({
       rawScore: 45,
       verdict: 'Pivot Required',
       evidenceMatrix: makeMatrix(['Strong Match', 'Partial', 'Gap', 'Gap', 'Gap', 'Gap']),
     });
-    assert.equal(res.score, 4.5);
-    assert.equal(res.verdict, 'Pivot Required');
-    assert.ok(res.adjustments.some((a) => a.includes('0–100')));
-  });
-
-  it('composes 0–100 normalization with evidence-matrix cap when gaps dominate', () => {
-    // 2 Partial + 4 Gap = ratio 1/6; matrixCap = 2.9; maxAllowed = 3.9
-    const res = reconcileEvaluationScore({
-      rawScore: 45,
-      verdict: 'Pivot Required',
-      evidenceMatrix: makeMatrix(['Partial', 'Partial', 'Gap', 'Gap', 'Gap', 'Gap']),
-    });
-    assert.equal(res.score, 3.9);
-    assert.equal(res.verdict, 'Pivot Required');
-    assert.ok(res.adjustments.some((a) => a.includes('0–100')));
-    assert.ok(res.adjustments.some((a) => a.toLowerCase().includes('evidence')));
-  });
-
-  it('prevents 10.0 / Pivot Required contradiction (exact reported bug)', () => {
-    const res = reconcileEvaluationScore({
-      rawScore: 10,
-      verdict: 'Pivot Required',
-      evidenceMatrix: makeMatrix(['Partial', 'Partial', 'Gap', 'Gap', 'Gap', 'Gap']),
-    });
-    assert.ok(res.score >= 3.5 && res.score <= 5.9, `Expected 3.5..5.9, got ${res.score}`);
-    assert.equal(res.verdict, 'Pivot Required');
-    assert.ok(res.calibrationNote.length > 0);
-  });
-
-  it('prevents 10.0 / Skip contradiction', () => {
-    const res = reconcileEvaluationScore({
-      rawScore: 10,
-      verdict: 'Skip',
-      evidenceMatrix: makeMatrix(['Gap', 'Gap', 'Gap', 'Gap']),
-    });
-    assert.ok(res.score <= 3.4, `Expected <= 3.4, got ${res.score}`);
+    assert.equal(res.score, 3.3);
     assert.equal(res.verdict, 'Skip');
+    assert.ok(res.adjustments.some((a) => a.includes('0–100')));
   });
 
-  it('prevents 10.0 / Stretch contradiction', () => {
+  it('computes exact deterministic score for Strong Fit evidence matrix', () => {
+    // 5 Strong + 1 Partial = ratio 5.5/6 = 0.9167 -> 1 + 9*0.9167 = 9.25 -> 9.3 Strong Fit
     const res = reconcileEvaluationScore({
-      rawScore: 10,
-      verdict: 'Stretch',
-      evidenceMatrix: makeMatrix(['Strong Match', 'Partial', 'Partial', 'Gap']),
-    });
-    assert.ok(res.score >= 6.0 && res.score <= 7.9, `Expected 6.0..7.9, got ${res.score}`);
-    assert.equal(res.verdict, 'Stretch');
-  });
-
-  it('caps inflated score and downgrades overly rosy verdict when evidence matrix is mostly Gaps', () => {
-    // 6 Gap + 2 Partial = ratio 1/8 = 0.125; matrixCap = round1(1.5 + 0.125*8.5) = 2.6; cap+1 = 3.6
-    const res = reconcileEvaluationScore({
-      rawScore: 9.2,
-      verdict: 'Strong Fit',
-      evidenceMatrix: makeMatrix([
-        'Partial', 'Partial', 'Gap', 'Gap', 'Gap', 'Gap', 'Gap', 'Gap',
-      ]),
-    });
-    assert.ok(res.score <= 3.6, `Expected <= 3.6, got ${res.score}`);
-    assert.notEqual(res.verdict, 'Strong Fit');
-    assert.equal(res.verdict, verdictForScore(res.score));
-    assert.ok(res.adjustments.some((a) => a.toLowerCase().includes('evidence')));
-  });
-
-  it('keeps genuine Strong Fit untouched with zero adjustments', () => {
-    const res = reconcileEvaluationScore({
-      rawScore: 8.8,
+      rawScore: 9.3,
       verdict: 'Strong Fit',
       evidenceMatrix: makeMatrix([
         'Strong Match', 'Strong Match', 'Strong Match', 'Strong Match', 'Strong Match', 'Partial',
       ]),
     });
-    assert.equal(res.score, 8.8);
+    assert.equal(res.score, 9.3);
     assert.equal(res.verdict, 'Strong Fit');
     assert.equal(res.adjustments.length, 0);
     assert.equal(res.calibrationNote, '');
@@ -140,7 +135,7 @@ describe('reconcileEvaluationScore (Stage-1 Deterministic Judge)', () => {
     assert.ok(res.adjustments.length > 0);
   });
 
-  it('clamps out-of-range >100 score to 10.0 before verdict reconciliation', () => {
+  it('clamps out-of-range >100 score to 10.0 before deterministic evidence check', () => {
     const res = reconcileEvaluationScore({
       rawScore: 150,
       verdict: 'Strong Fit',

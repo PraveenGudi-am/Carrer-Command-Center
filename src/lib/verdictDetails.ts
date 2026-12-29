@@ -36,7 +36,12 @@ export function deriveApplicationDecision(input: {
   evidenceMatrix?: EvidenceMatrixItem[];
 }): ApplicationDecision | null {
   const { score, verdict, evidenceMatrix } = input;
-  if (!Number.isFinite(score) || score < 0 || verdict === 'Pending') {
+  if (
+    !Number.isFinite(score) ||
+    score < 0 ||
+    verdict === 'Pending' ||
+    verdict === 'Insufficient Evidence'
+  ) {
     return null;
   }
   if (verdict === 'Skip' || score < 5.0) {
@@ -151,6 +156,9 @@ export function buildVerdictDetails(input: VerdictDetailsInput): VerdictDetails 
         ? `Save your effort and skip heavy tailoring — only pursue if you plan to transition into ${focusList.join(' and ')}.`
         : 'Save your effort and skip this role in favor of positions closer to your core strengths.';
     worthIt = 'No — too far outside your core profile to justify the effort.';
+  } else if (input.verdict === 'Insufficient Evidence') {
+    quickImprovement = 'Paste the full job description (not just an email alert snippet) and re-evaluate to get a reliable score.';
+    worthIt = 'Not enough information to score yet.';
   } else {
     quickImprovement = 'Run fit evaluation to generate tailored guidance.';
     worthIt = 'Pending evaluation.';
