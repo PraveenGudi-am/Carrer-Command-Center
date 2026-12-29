@@ -388,6 +388,24 @@ export function PipelineView({
                   </div>
                 )}
 
+                {selectedEval.verdict === 'Not eligible' && (
+                  <div className="px-4 py-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-800 dark:text-rose-200 leading-relaxed">
+                    <span className="font-semibold">Not eligible:</span>{' '}
+                    One or more hard eligibility requirements (work permit, location, or language) failed based on your full resume. The numeric score reflects skill alignment capped at 5.9, not application viability.
+                  </div>
+                )}
+
+                {selectedEval.failedCandidates && selectedEval.failedCandidates.length > 0 && (
+                  <div className="px-4 py-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
+                    <span className="font-semibold">
+                      {selectedEval.failedCandidates.length} resume(s) excluded from ranking due to evaluation error:
+                    </span>{' '}
+                    {selectedEval.failedCandidates
+                      .map((fc) => `${fc.label} (${fc.error})`)
+                      .join(' · ')}
+                  </div>
+                )}
+
                 {selectedEval.confidenceLevel === 'snippet_only' ||
                 selectedEval.verdict === 'Insufficient Evidence' ? (
                   <div className="px-4 py-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
@@ -601,6 +619,20 @@ export function PipelineView({
                               <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
                                 {gate.reason}
                               </p>
+                              {gate.quote && (
+                                <p className="text-[10px] font-mono text-slate-600 dark:text-slate-400 leading-snug">
+                                  &ldquo;{gate.quote}&rdquo;{' '}
+                                  <span
+                                    className={
+                                      gate.quoteVerified === false
+                                        ? 'text-rose-600 dark:text-rose-400 font-sans font-medium'
+                                        : 'text-emerald-600 dark:text-emerald-400 font-sans font-medium'
+                                    }
+                                  >
+                                    {gate.quoteVerified === false ? '(unverified)' : '(verified)'}
+                                  </span>
+                                </p>
+                              )}
                             </div>
                           ))}
                         </div>
@@ -731,6 +763,13 @@ export function PipelineView({
                                   Verbatim quote verified in resume
                                 </div>
                               )}
+                              {row.quoteVerified === false &&
+                                row.status === 'Gap' &&
+                                row.notes.includes('does not mention the required skill/term') && (
+                                  <div className="text-[10px] font-medium text-rose-700 dark:text-rose-400">
+                                    Irrelevant quote downgraded to Gap
+                                  </div>
+                                )}
                               {row.quoteVerified === false &&
                                 row.status === 'Gap' &&
                                 row.notes.includes('Quote not found') && (

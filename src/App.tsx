@@ -739,6 +739,7 @@ function WorkspaceApp() {
       }
 
       try {
+        const existingEval = workingEvals[targetJob.id];
         const candidateResumes = findSiblingResumesInRegion(resumes, targetJob.activeRegion);
         const evalRes = await apiFetch('/api/jobs/evaluate', {
           method: 'POST',
@@ -750,6 +751,8 @@ function WorkspaceApp() {
             fastBatch: fastMode,
             useJudge,
             jdEnriched,
+            cachedRequirements: existingEval?.extractedRequirements,
+            cachedRequirementsHash: existingEval?.requirementsJdHash,
           }),
         });
         const evalData = (await evalRes.json()) as {
@@ -892,6 +895,7 @@ function WorkspaceApp() {
     setBusyAction({ jobId, type: 'eval' });
     setActionError(null);
     try {
+      const existingEval = evaluations[job.id];
       const candidateResumes = findSiblingResumesInRegion(resumes, job.activeRegion);
       const res = await apiFetch('/api/jobs/evaluate', {
         method: 'POST',
@@ -902,6 +906,8 @@ function WorkspaceApp() {
           candidateResumes: candidateResumes.length >= 2 ? candidateResumes : undefined,
           useJudge: true,
           jdEnriched: job.rawJd.trim().length >= 900,
+          cachedRequirements: existingEval?.extractedRequirements,
+          cachedRequirementsHash: existingEval?.requirementsJdHash,
         }),
       });
       const data = (await res.json()) as {

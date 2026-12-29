@@ -27,6 +27,7 @@ import {
   MIN_REQUIREMENTS_FOR_SCORE,
   assessJdConfidence,
   computeDeterministicEvaluation,
+  computeJdContentHash,
   type ClassifiedRequirementInput,
   type ExtractedRequirement,
 } from './src/lib/deterministicScoring.ts';
@@ -66,6 +67,7 @@ import {
 import type {
   BaseResume,
   EligibilityGates,
+  FailedCandidateEval,
   FitEvaluation,
   JobPortal,
   JobRecord,
@@ -73,6 +75,7 @@ import type {
   RegionCode,
   RequirementCategory,
   RequirementPriority,
+  StoredRequirement,
 } from './src/types.ts';
 
 dotenv.config();
@@ -604,6 +607,9 @@ async function startServer() {
             model: target.model,
             stream: false,
             store: false,
+            generation_config: {
+              temperature: 0,
+            },
             system_instruction: params.systemInstruction,
             input: params.prompt,
             response_format: {
@@ -1709,13 +1715,24 @@ Never invent skills or locations not present in the provided resume text.`,
   // 4. Deterministic Two-Stage Evaluation Engine ("Let the model classify, and let code score.")
   app.post('/api/jobs/evaluate', requireFirebaseAuth, limitEvaluate, async (req: Request, res: Response) => {
     try {
-      const { job, baseResume, candidateResumes, fastBatch, useJudge, jdEnriched } = req.body as {
+      const {
+        job,
+        baseResume,
+        candidateResumes,
+        fastBatch,
+        useJudge,
+        jdEnriched,
+        cachedRequirements,
+        cachedRequirementsHash,
+      } = req.body as {
         job?: JobRecord;
         baseResume?: BaseResume;
         candidateResumes?: BaseResume[];
         fastBatch?: boolean;
         useJudge?: boolean;
         jdEnriched?: boolean;
+        cachedRequirements?: StoredRequirement[];
+        cachedRequirementsHash?: string;
       };
       if (!job || !baseResume) {
         res.status(400).json({ error: 'Both job and region-matched baseResume are required.' });
@@ -1729,6 +1746,7 @@ Never invent skills or locations not present in the provided resume text.`,
       }
 
       const fullJdText = String(job.rawJd || '').trim().slice(0, 30_000);
+      const jdHash = computeJdContentHash(fullJdText);
       const confidenceLevel = assessJdConfidence(fullJdText, jdEnriched);
 
       const regionGroupName = getResumeRegionGroup(baseResume);
@@ -1812,22 +1830,50 @@ Never invent skills or locations not present in the provided resume text.`,
       ]);
       const validStatuses = new Set(['Strong Match', 'Partial', 'Gap']);
 
-      // STAGE A: Extract JD requirements ONCE from the FULL JD, tagged must/nice + category.
-      // Reusing this exact list across every candidate resume guarantees apples-to-apples ranking.
+      // STAGE A: Extract JD requirements ONCE from the FULL JD — OR reuse cached requirements if the JD hash matches!
+      // Reusing cached requirements guarantees consistent reruns and saves an LLM call per re-evaluation.
       type StageAOutput = {
         requirements: Array<{
           requirement: string;
           priority: RequirementPriority;
           category: RequirementCategory;
+          match_terms?: string[];
         }>;
       };
 
-      const stageAResult = await runCouncilStructuredCall<StageAOutput>({
-        configs,
-        targets: primaryChain,
-        timeoutMs: 26000,
-        maxTokens: 2048,
-        systemInstruction: `You are an expert technical recruiter extracting structured, verifiable job requirements from a full job description.
+      const canReuseCachedRequirements =
+        cachedRequirementsHash === jdHash &&
+        Array.isArray(cachedRequirements) &&
+        cachedRequirements.length >= MIN_REQUIREMENTS_FOR_SCORE;
+
+      let extractedRequirements: ExtractedRequirement[];
+      let pinnedPrimaryTarget: ModelTarget = primaryChain[0];
+      let reusedCachedReqs = false;
+
+      if (canReuseCachedRequirements) {
+        extractedRequirements = cachedRequirements
+          .filter((r) => r && typeof r.requirement === 'string' && r.requirement.trim().length >= 4)
+          .slice(0, 15)
+          .map((r) => ({
+            requirement: r.requirement.trim().slice(0, 260),
+            priority: validPriorities.has(r.priority) ? r.priority : 'must',
+            category: validCategories.has(r.category) ? r.category : 'skills',
+            ...(Array.isArray(r.matchTerms) && r.matchTerms.length > 0
+              ? { matchTerms: r.matchTerms.map((t) => String(t).trim().slice(0, 40)).filter(Boolean).slice(0, 8) }
+              : {}),
+          }));
+        reusedCachedReqs = extractedRequirements.length >= MIN_REQUIREMENTS_FOR_SCORE;
+      } else {
+        extractedRequirements = [];
+      }
+
+      if (!reusedCachedReqs) {
+        const stageAResult = await runCouncilStructuredCall<StageAOutput>({
+          configs,
+          targets: primaryChain,
+          timeoutMs: 26000,
+          maxTokens: 2048,
+          systemInstruction: `You are an expert technical recruiter extracting structured, verifiable job requirements from a full job description.
 RULES:
 1. Extract 5 to 15 concrete, atomic requirements directly from the job description. Do NOT invent requirements not in the JD.
 2. Tag each requirement's priority strictly:
@@ -1839,8 +1885,9 @@ RULES:
    - "seniority": years of experience, leadership scope, staff/principal/manager level.
    - "recency": recent/current hands-on delivery or modern stack expectations.
    - "impact": measurable outcomes, production launches, revenue/cost/scale ownership.
-4. Return ONLY valid JSON with key "requirements".`,
-        prompt: `JOB TITLE: ${job.title}
+4. Provide 2-5 concise "match_terms": exact skill names, abbreviations, or true synonyms (e.g. ["kubernetes", "k8s", "eks"]) that a valid resume quote must contain. Never conflate distinct languages (e.g. never add "javascript" for "java").
+5. Return ONLY valid JSON with key "requirements".`,
+          prompt: `JOB TITLE: ${job.title}
 COMPANY: ${job.company}
 LOCATION: ${job.location}
 PORTAL: ${job.portal}
@@ -1854,45 +1901,51 @@ Return ONLY JSON:
     {
       "requirement": "<concise verifiable requirement>",
       "priority": "must" | "nice",
-      "category": "skills" | "domain" | "seniority" | "recency" | "impact"
+      "category": "skills" | "domain" | "seniority" | "recency" | "impact",
+      "match_terms": ["<exact skill or accepted synonym>"]
     }
   ]
 }`,
-        geminiSchema: {
-          type: 'object',
-          properties: {
-            requirements: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  requirement: { type: 'string' },
-                  priority: { type: 'string', enum: ['must', 'nice'] },
-                  category: {
-                    type: 'string',
-                    enum: ['skills', 'domain', 'seniority', 'recency', 'impact'],
+          geminiSchema: {
+            type: 'object',
+            properties: {
+              requirements: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    requirement: { type: 'string' },
+                    priority: { type: 'string', enum: ['must', 'nice'] },
+                    category: {
+                      type: 'string',
+                      enum: ['skills', 'domain', 'seniority', 'recency', 'impact'],
+                    },
+                    match_terms: { type: 'array', items: { type: 'string' } },
                   },
+                  required: ['requirement', 'priority', 'category'],
                 },
-                required: ['requirement', 'priority', 'category'],
               },
             },
+            required: ['requirements'],
           },
-          required: ['requirements'],
-        },
-        validate: (obj): obj is StageAOutput & Record<string, unknown> =>
-          Array.isArray(obj.requirements),
-      });
+          validate: (obj): obj is StageAOutput & Record<string, unknown> =>
+            Array.isArray(obj.requirements),
+        });
 
-      const extractedRequirements: ExtractedRequirement[] = stageAResult.parsed.requirements
-        .filter((r) => r && typeof r.requirement === 'string' && r.requirement.trim().length >= 4)
-        .slice(0, 15)
-        .map((r) => ({
-          requirement: r.requirement.trim().slice(0, 260),
-          priority: validPriorities.has(r.priority) ? r.priority : 'must',
-          category: validCategories.has(r.category) ? r.category : 'skills',
-        }));
+        extractedRequirements = stageAResult.parsed.requirements
+          .filter((r) => r && typeof r.requirement === 'string' && r.requirement.trim().length >= 4)
+          .slice(0, 15)
+          .map((r) => ({
+            requirement: r.requirement.trim().slice(0, 260),
+            priority: validPriorities.has(r.priority) ? r.priority : 'must',
+            category: validCategories.has(r.category) ? r.category : 'skills',
+            ...(Array.isArray(r.match_terms) && r.match_terms.length > 0
+              ? { matchTerms: r.match_terms.map((t) => String(t).trim().slice(0, 40)).filter(Boolean).slice(0, 8) }
+              : {}),
+          }));
+        pinnedPrimaryTarget = stageAResult.target;
+      }
 
-      const pinnedPrimaryTarget = stageAResult.target;
       const consistentChain: ModelTarget[] = [
         pinnedPrimaryTarget,
         ...primaryChain.filter(
@@ -1948,9 +2001,9 @@ Return ONLY JSON:
           notes: string;
         }>;
         eligibility_gates: {
-          workPermit: { status: 'pass' | 'fail' | 'unknown'; reason: string };
-          location: { status: 'pass' | 'fail' | 'unknown'; reason: string };
-          language: { status: 'pass' | 'fail' | 'unknown'; reason: string };
+          workPermit: { status: 'pass' | 'fail' | 'unknown'; reason: string; quote?: string };
+          location: { status: 'pass' | 'fail' | 'unknown'; reason: string; quote?: string };
+          language: { status: 'pass' | 'fail' | 'unknown'; reason: string; quote?: string };
         };
         one_line_summary: string;
         seniority_alignment: string;
@@ -1975,15 +2028,17 @@ Return ONLY JSON:
           maxTokens: 3500,
           systemInstruction: `You are a strict evidence classifier auditing ONE candidate resume ("${profileLabel}") against a fixed numbered list of job requirements.
 DO NOT assign an overall score or verdict — deterministic code calculates the score from your verified quotes.
-STRICT VERBATIM QUOTE RULES:
+STRICT VERBATIM & RELEVANCE QUOTE RULES:
 1. For EVERY requirement id 1..${extractedRequirements.length}, classify status as "Strong Match", "Partial", or "Gap".
-2. If status is "Strong Match" or "Partial", "resume_quote" MUST be copied VERBATIM character-for-character from the BASE RESUME or HEADER below. Do NOT paraphrase, combine unrelated sentences, or invent metrics. Code checks your quote verbatim and automatically downgrades unverified claims to "Gap".
-3. If no exact quote exists in the resume, set status to "Gap", resume_quote to "", and include "[NEED INPUT]" in notes.
-4. Assess eligibility gates strictly against the JD and candidate HEADER ("${candidate.headerLine || 'not specified'}"):
+2. If status is "Strong Match" or "Partial", "resume_quote" MUST be copied VERBATIM character-for-character from the BASE RESUME or HEADER below AND MUST explicitly contain the required skill/term (or synonym). NEVER return generic filler quotes like "for the team" or "worked on systems". Code verifies both verbatim existence AND whole-word skill relevance and automatically downgrades unrelated quotes to "Gap".
+3. Short skills like "C++", "SQL", "AWS", "Go", "C", "R" are allowed verbatim if actually present as whole words (never match "Java" inside "JavaScript").
+4. If no exact relevant quote exists in the resume, set status to "Gap", resume_quote to "", and include "[NEED INPUT]" in notes.
+5. Assess eligibility gates by scanning the ENTIRE CANDIDATE RESUME (including Languages, Certifications, Work Authorization, Visa, Relocation, and Location sections near the bottom — NOT just the header!):
    - workPermit: "pass" (authorized or sponsorship offered), "fail" (explicitly requires permit candidate lacks / no sponsorship), or "unknown".
    - location: "pass" (matches city/country/remote), "fail" (explicitly incompatible onsite location), or "unknown".
    - language: "pass" (meets mandatory spoken language), "fail" (explicitly missing mandatory language such as fluent German/C1), or "unknown".
-5. Return ONLY valid JSON matching the required keys.`,
+   Include a short verbatim "quote" copied from the full resume or JD supporting each gate status (or "" if unknown).
+6. Return ONLY valid JSON matching the required keys.`,
           prompt: `TARGET JOB:
 Title: ${job.title}
 Company: ${job.company}
@@ -1996,7 +2051,7 @@ ${fullJdText.slice(0, 16_000)}
 FIXED REQUIREMENTS TO CLASSIFY (1..${extractedRequirements.length}):
 ${numberedRequirementsBlock}
 
-CANDIDATE BASE RESUME (${candidate.region} - ${candidate.fileName}):
+FULL CANDIDATE BASE RESUME (${candidate.region} - ${candidate.fileName}):
 Header: ${candidate.headerLine || 'not specified'}
 ${fullResumeText}
 
@@ -2006,14 +2061,14 @@ Return ONLY JSON:
     {
       "id": <1..${extractedRequirements.length}>,
       "status": "Strong Match" | "Partial" | "Gap",
-      "resume_quote": "<exact verbatim substring from resume/header, or empty string for Gap>",
+      "resume_quote": "<exact verbatim substring containing the skill/term, or empty string for Gap>",
       "notes": "<concise note; include [NEED INPUT] when missing>"
     }
   ],
   "eligibility_gates": {
-    "workPermit": { "status": "pass" | "fail" | "unknown", "reason": "<concise reason>" },
-    "location": { "status": "pass" | "fail" | "unknown", "reason": "<concise reason>" },
-    "language": { "status": "pass" | "fail" | "unknown", "reason": "<concise reason>" }
+    "workPermit": { "status": "pass" | "fail" | "unknown", "reason": "<concise reason>", "quote": "<verbatim quote from full resume or JD>" },
+    "location": { "status": "pass" | "fail" | "unknown", "reason": "<concise reason>", "quote": "<verbatim quote from full resume or JD>" },
+    "language": { "status": "pass" | "fail" | "unknown", "reason": "<concise reason>", "quote": "<verbatim quote from full resume or JD>" }
   },
   "one_line_summary": "<candid 1-sentence fit summary>",
   "seniority_alignment": "<concise seniority alignment>",
@@ -2045,6 +2100,7 @@ Return ONLY JSON:
                     properties: {
                       status: { type: 'string', enum: ['pass', 'fail', 'unknown'] },
                       reason: { type: 'string' },
+                      quote: { type: 'string' },
                     },
                     required: ['status', 'reason'],
                   },
@@ -2053,6 +2109,7 @@ Return ONLY JSON:
                     properties: {
                       status: { type: 'string', enum: ['pass', 'fail', 'unknown'] },
                       reason: { type: 'string' },
+                      quote: { type: 'string' },
                     },
                     required: ['status', 'reason'],
                   },
@@ -2061,6 +2118,7 @@ Return ONLY JSON:
                     properties: {
                       status: { type: 'string', enum: ['pass', 'fail', 'unknown'] },
                       reason: { type: 'string' },
+                      quote: { type: 'string' },
                     },
                     required: ['status', 'reason'],
                   },
@@ -2099,7 +2157,7 @@ Return ONLY JSON:
           }
         }
 
-        // Preserve EVERY Stage-A requirement with its locked priority & category; missing classifications default to Gap.
+        // Preserve EVERY Stage-A requirement with its locked priority, category & matchTerms; missing classifications default to Gap.
         const classifiedItems: ClassifiedRequirementInput[] = extractedRequirements.map((reqItem, i) => {
           const matched = byId.get(i + 1);
           const safeStatus =
@@ -2110,6 +2168,7 @@ Return ONLY JSON:
             requirement: reqItem.requirement,
             priority: reqItem.priority,
             category: reqItem.category,
+            matchTerms: reqItem.matchTerms,
             status: safeStatus,
             resume_quote: matched ? String(matched.resume_quote || '') : '',
             notes: matched ? String(matched.notes || '') : '[NEED INPUT] Not returned by classifier.',
@@ -2135,6 +2194,7 @@ Return ONLY JSON:
       // Evaluate ALL eligible resumes in the region group with bounded concurrency of 3 so every score is apples-to-apples.
       type CandidateEvalResult = Awaited<ReturnType<typeof evaluateCandidate>>;
       const candidateResults: CandidateEvalResult[] = [];
+      const failedCandidates: FailedCandidateEval[] = [];
       const queue = [...eligibleCandidates];
       const concurrency = Math.min(3, queue.length);
       const workers = Array.from({ length: concurrency }, async () => {
@@ -2144,8 +2204,13 @@ Return ONLY JSON:
           try {
             const evaluated = await evaluateCandidate(next);
             candidateResults.push(evaluated);
-          } catch {
-            // If a sibling resume fails transiently, keep remaining candidates; baseResume failure handled below.
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            failedCandidates.push({
+              region: next.region,
+              label: getResumeRoleTrack(next),
+              error: errMsg.slice(0, 220),
+            });
           }
         }
       });
@@ -2156,8 +2221,13 @@ Return ONLY JSON:
         candidateResults.push(await evaluateCandidate(baseResume));
       }
 
-      // Rank strictly descending by pure deterministic score (-1 last).
-      const rankedResults = [...candidateResults].sort((a, b) => b.det.score - a.det.score);
+      // Rank strictly descending by pure deterministic score (-1 last, Not eligible after eligible equal scores).
+      const rankedResults = [...candidateResults].sort((a, b) => {
+        const aBlocked = a.det.verdict === 'Not eligible' ? 1 : 0;
+        const bBlocked = b.det.verdict === 'Not eligible' ? 1 : 0;
+        if (aBlocked !== bBlocked) return aBlocked - bBlocked;
+        return b.det.score - a.det.score;
+      });
       const winner = job.regionOverride
         ? rankedResults.find((r) => r.candidate.region === baseResume.region) || rankedResults[0]
         : rankedResults[0];
@@ -2174,17 +2244,27 @@ Return ONLY JSON:
           : undefined;
 
       const notes: string[] = [];
+      if (reusedCachedReqs) {
+        notes.push(`Reused ${extractedRequirements.length} cached JD requirements (identical rubric)`);
+      }
       if (winner.det.calibrationNote) {
         notes.push(winner.det.calibrationNote);
       }
-      if (winner.det.verifiedQuotesCount > 0 || winner.det.unverifiedQuotesCount > 0) {
-        notes.push(
-          `Quotes verified: ${winner.det.verifiedQuotesCount}/${winner.det.verifiedQuotesCount + winner.det.unverifiedQuotesCount}`
-        );
+      const totalQuoteChecks =
+        winner.det.verifiedQuotesCount +
+        winner.det.unverifiedQuotesCount +
+        winner.det.irrelevantQuotesCount;
+      if (totalQuoteChecks > 0) {
+        notes.push(`Quotes verified & relevant: ${winner.det.verifiedQuotesCount}/${totalQuoteChecks}`);
       }
       if (rankedResults.length >= 2) {
         notes.push(
           `Apples-to-apples ranking across ${rankedResults.length} resumes using identical ${extractedRequirements.length}-requirement rubric`
+        );
+      }
+      if (failedCandidates.length > 0) {
+        notes.push(
+          `Warning: ${failedCandidates.length} resume(s) failed evaluation and were excluded from ranking (${failedCandidates.map((f) => f.label).join(', ')})`
         );
       }
 
@@ -2221,11 +2301,11 @@ Return ONLY JSON:
               targets: judgeChain.slice(0, 3),
               timeoutMs: 25000,
               maxTokens: 1200,
-              systemInstruction: `You are an independent Hiring Auditor verifying whether a candidate's quote-matched evidence matrix accurately represents the FULL resume against the FULL job description.
+              systemInstruction: `You are an independent Hiring Auditor verifying whether EVERY quote-requirement pair in the evidence matrix genuinely proves the requirement from the FULL resume against the FULL job description.
 Check specifically for:
-1. Context mismatches (e.g., quote is from a short hobby/course instead of senior work, or wrong technology version).
+1. Irrelevant quotes or context mismatches (e.g., generic phrases like "for the team", hobby/course mentions instead of senior work, or JavaScript cited for Java).
 2. Overclaimed Strong Matches that should actually be Partial or Gap.
-3. Missed hard blockers in work permit, location, or language.
+3. Missed hard blockers or overlooked facts in work permit, location, or language sections anywhere in the FULL resume.
 Do NOT invent a new numeric score. Return ONLY valid JSON with keys: agreement, disputed_indices, judge_note.`,
               prompt: `JOB: ${job.title} @ ${job.company} (${job.location})
 DETERMINISTIC SCORE: ${winner.det.score.toFixed(1)}/10 (${winner.det.verdict})
@@ -2306,10 +2386,13 @@ Return ONLY JSON:
           eligibilityGates: winner.det.eligibilityGates,
           scoreBreakdown: winner.det.scoreBreakdown,
           atsCoverage: winner.det.atsCoverage,
+          extractedRequirements,
+          requirementsJdHash: jdHash,
           ...(notes.length > 0 ? { judgeNote: notes.join(' | ').slice(0, 1000) } : {}),
           ...(recommendedCandidates && recommendedCandidates.length > 0
             ? { recommendedCandidates }
             : {}),
+          ...(failedCandidates.length > 0 ? { failedCandidates } : {}),
         },
       });
     } catch (err) {

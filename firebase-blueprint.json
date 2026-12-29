@@ -157,7 +157,7 @@
         },
         "verdict": {
           "type": "string",
-          "enum": ["Pending", "Strong Fit", "Stretch", "Pivot Required", "Skip", "Insufficient Evidence"]
+          "enum": ["Pending", "Strong Fit", "Stretch", "Pivot Required", "Not eligible", "Skip", "Insufficient Evidence"]
         },
         "appliedAt": {
           "type": "string",
@@ -223,7 +223,7 @@
         },
         "verdict": {
           "type": "string",
-          "enum": ["Strong Fit", "Stretch", "Pivot Required", "Skip", "Insufficient Evidence"]
+          "enum": ["Strong Fit", "Stretch", "Pivot Required", "Not eligible", "Skip", "Insufficient Evidence"]
         },
         "oneLineSummary": {
           "type": "string",
@@ -276,6 +276,16 @@
         "scoringMethod": {
           "type": "string",
           "maxLength": 60
+        },
+        "extractedRequirements": {
+          "type": "array"
+        },
+        "requirementsJdHash": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "failedCandidates": {
+          "type": "array"
         },
         "createdAt": {
           "type": "string",

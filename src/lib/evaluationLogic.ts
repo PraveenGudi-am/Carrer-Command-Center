@@ -7,7 +7,7 @@ export const MODEL_DEEP = 'gemini-4-hydrogen';
 export const MODEL_FAST = 'gemini-3.5-flash-lite';
 export const MODEL_HELIUM = 'gemini-helium';
 
-export type ScoredVerdict = Exclude<EvaluatedVerdict, 'Insufficient Evidence'>;
+export type ScoredVerdict = Exclude<EvaluatedVerdict, 'Insufficient Evidence' | 'Not eligible'>;
 
 export const VERDICT_BANDS: Record<ScoredVerdict, { min: number; max: number }> = {
   'Strong Fit': { min: 8.0, max: 10.0 },
@@ -127,7 +127,7 @@ export function reconcileEvaluationScore(input: ReconcileInput): ReconcileResult
 export function getScoreTone(score: number, verdict: FitVerdict): ScoreTone {
   if (score < 0 || verdict === 'Pending' || verdict === 'Insufficient Evidence') return 'neutral';
   if (verdict === 'Strong Fit' && score >= 8.0) return 'positive';
-  if (verdict === 'Pivot Required' || verdict === 'Skip') return 'negative';
+  if (verdict === 'Not eligible' || verdict === 'Pivot Required' || verdict === 'Skip') return 'negative';
   if (verdict === 'Stretch') return 'warning';
   if (score >= 6.0) return 'warning';
   return 'negative';

@@ -181,6 +181,15 @@ export async function ensureSeedAndLoadWorkspace(uid: string): Promise<Workspace
         ...(typeof data.scoringMethod === 'string' && data.scoringMethod
           ? { scoringMethod: data.scoringMethod }
           : {}),
+        ...(Array.isArray(data.extractedRequirements) && data.extractedRequirements.length > 0
+          ? { extractedRequirements: data.extractedRequirements.slice(0, 20) }
+          : {}),
+        ...(typeof data.requirementsJdHash === 'string' && data.requirementsJdHash
+          ? { requirementsJdHash: data.requirementsJdHash }
+          : {}),
+        ...(Array.isArray(data.failedCandidates) && data.failedCandidates.length > 0
+          ? { failedCandidates: data.failedCandidates.slice(0, 10) }
+          : {}),
         updatedAtIso: toIso(data.updatedAt),
       };
       evaluations[ev.jobId] = ev;
@@ -450,6 +459,26 @@ export async function saveEvaluationInFirestore(ev: FitEvaluation): Promise<void
   }
   if (typeof ev.scoringMethod === 'string' && ev.scoringMethod.trim()) {
     optionalAuditFields.scoringMethod = ev.scoringMethod.trim().slice(0, 60);
+  }
+  if (Array.isArray(ev.extractedRequirements) && ev.extractedRequirements.length > 0) {
+    optionalAuditFields.extractedRequirements = ev.extractedRequirements.slice(0, 20).map((r) => ({
+      requirement: String(r.requirement || '').slice(0, 260),
+      priority: r.priority === 'nice' ? 'nice' : 'must',
+      category: r.category || 'skills',
+      ...(Array.isArray(r.matchTerms) && r.matchTerms.length > 0
+        ? { matchTerms: r.matchTerms.map((t) => String(t).slice(0, 40)).slice(0, 8) }
+        : {}),
+    }));
+  }
+  if (typeof ev.requirementsJdHash === 'string' && ev.requirementsJdHash.trim()) {
+    optionalAuditFields.requirementsJdHash = ev.requirementsJdHash.trim().slice(0, 64);
+  }
+  if (Array.isArray(ev.failedCandidates) && ev.failedCandidates.length > 0) {
+    optionalAuditFields.failedCandidates = ev.failedCandidates.slice(0, 10).map((fc) => ({
+      region: String(fc.region || '').slice(0, 24),
+      label: String(fc.label || '').slice(0, 80),
+      error: String(fc.error || '').slice(0, 240),
+    }));
   }
   try {
     const existing = await getDoc(evalRef);

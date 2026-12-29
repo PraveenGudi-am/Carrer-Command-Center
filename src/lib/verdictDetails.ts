@@ -44,7 +44,7 @@ export function deriveApplicationDecision(input: {
   ) {
     return null;
   }
-  if (verdict === 'Skip' || score < 5.0) {
+  if (verdict === 'Not eligible' || verdict === 'Skip' || score < 5.0) {
     return 'Skip';
   }
   if (verdict === 'Strong Fit' && score >= 7.5) {
@@ -150,6 +150,10 @@ export function buildVerdictDetails(input: VerdictDetailsInput): VerdictDetails 
         ? `Address ${focusList.join(' and ')} with a concrete example, brief cover note, or targeted prep before applying.`
         : 'Mirror the role’s core keywords truthfully in your summary and highlight transferable impact.';
     worthIt = 'Conditionally — worth applying if you address 1–2 targeted gaps.';
+  } else if (input.verdict === 'Not eligible') {
+    quickImprovement =
+      'Blocked by a hard eligibility requirement (work permit, location, or language). Skip tailoring unless you hold the required authorization or language level and add it explicitly to your resume.';
+    worthIt = 'Not eligible — hard blocker prevents applying as currently listed.';
   } else if (decision === 'Skip') {
     quickImprovement =
       focusList.length > 0

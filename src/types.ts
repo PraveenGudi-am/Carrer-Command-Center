@@ -25,6 +25,7 @@ export type FitVerdict =
   | 'Strong Fit'
   | 'Stretch'
   | 'Pivot Required'
+  | 'Not eligible'
   | 'Skip'
   | 'Insufficient Evidence';
 
@@ -36,12 +37,27 @@ export type GateStatus = 'pass' | 'fail' | 'unknown';
 export interface EligibilityGate {
   status: GateStatus;
   reason: string;
+  quote?: string;
+  quoteVerified?: boolean;
 }
 
 export interface EligibilityGates {
   workPermit: EligibilityGate;
   location: EligibilityGate;
   language: EligibilityGate;
+}
+
+export interface StoredRequirement {
+  requirement: string;
+  priority: RequirementPriority;
+  category: RequirementCategory;
+  matchTerms?: string[];
+}
+
+export interface FailedCandidateEval {
+  region: RegionCode;
+  label: string;
+  error: string;
 }
 
 export interface ScoreBreakdown {
@@ -144,6 +160,9 @@ export interface FitEvaluation {
   scoreBreakdown?: ScoreBreakdown;
   atsCoverage?: AtsCoverage;
   scoringMethod?: string;
+  extractedRequirements?: StoredRequirement[];
+  requirementsJdHash?: string;
+  failedCandidates?: FailedCandidateEval[];
   updatedAtIso?: string;
 }
 

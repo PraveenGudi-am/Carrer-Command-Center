@@ -90,7 +90,7 @@ service cloud.firestore {
         && data.rawJd is string && data.rawJd.size() >= 1 && data.rawJd.size() <= 40000
         && data.status in ['New', 'Shortlisted', 'Applied', 'Interviewing', 'Rejected', 'Skipped']
         && (data.fitScore is int || data.fitScore is float) && data.fitScore >= -1 && data.fitScore <= 10
-        && data.verdict in ['Pending', 'Strong Fit', 'Stretch', 'Pivot Required', 'Skip', 'Insufficient Evidence']
+        && data.verdict in ['Pending', 'Strong Fit', 'Stretch', 'Pivot Required', 'Not eligible', 'Skip', 'Insufficient Evidence']
         && data.appliedAt is string && data.appliedAt.size() <= 64
         && data.ingestedVia in ['manual', 'gmail_paste', 'gmail_oauth', 'webhook', 'seed']
         && data.createdAt is timestamp
@@ -108,13 +108,14 @@ service cloud.firestore {
           'seniorityAlignment', 'evidenceMatrix', 'strengths', 'weaknessesAndRisks',
           'locationAndVisaCheck', 'modelUsed', 'judgeNote', 'recommendedCandidates',
           'confidenceLevel', 'eligibilityGates', 'scoreBreakdown', 'atsCoverage', 'scoringMethod',
+          'extractedRequirements', 'requirementsJdHash', 'failedCandidates',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == request.auth.uid
         && isValidId(data.jobId)
         && isValidProfileCode(data.regionUsed)
         && (data.overallScore is int || data.overallScore is float) && (data.overallScore == -1 || (data.overallScore >= 1 && data.overallScore <= 10))
-        && data.verdict in ['Strong Fit', 'Stretch', 'Pivot Required', 'Skip', 'Insufficient Evidence']
+        && data.verdict in ['Strong Fit', 'Stretch', 'Pivot Required', 'Not eligible', 'Skip', 'Insufficient Evidence']
         && data.oneLineSummary is string && data.oneLineSummary.size() >= 1 && data.oneLineSummary.size() <= 1000
         && data.seniorityAlignment is string && data.seniorityAlignment.size() >= 1 && data.seniorityAlignment.size() <= 2000
         && data.evidenceMatrix is list && data.evidenceMatrix.size() <= 20 && (data.evidenceMatrix.size() == 0 || data.evidenceMatrix[0] is map)
@@ -129,6 +130,9 @@ service cloud.firestore {
         && (!('scoreBreakdown' in data) || data.scoreBreakdown is map)
         && (!('atsCoverage' in data) || data.atsCoverage is map)
         && (!('scoringMethod' in data) || (data.scoringMethod is string && data.scoringMethod.size() <= 60))
+        && (!('extractedRequirements' in data) || (data.extractedRequirements is list && data.extractedRequirements.size() <= 20 && (data.extractedRequirements.size() == 0 || data.extractedRequirements[0] is map)))
+        && (!('requirementsJdHash' in data) || (data.requirementsJdHash is string && data.requirementsJdHash.size() <= 64))
+        && (!('failedCandidates' in data) || (data.failedCandidates is list && data.failedCandidates.size() <= 10 && (data.failedCandidates.size() == 0 || data.failedCandidates[0] is map)))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -274,6 +278,7 @@ service cloud.firestore {
           'evidenceMatrix', 'strengths', 'weaknessesAndRisks', 'locationAndVisaCheck',
           'modelUsed', 'judgeNote', 'recommendedCandidates',
           'confidenceLevel', 'eligibilityGates', 'scoreBreakdown', 'atsCoverage', 'scoringMethod',
+          'extractedRequirements', 'requirementsJdHash', 'failedCandidates',
           'updatedAt'
         ]);
       allow delete: if isValidId(evaluationId) && isOwner(existing());
