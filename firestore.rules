@@ -1,0 +1,322 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidProfileCode(code) {
+      return code is string && code.size() >= 1 && code.size() <= 24 && code.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(data) {
+      return isVerified() && data.ownerId == request.auth.uid;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidWorkspace(data) {
+      return data.keys().hasAll(['ownerId', 'seeded', 'defaultRegionOverride', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'seeded', 'defaultRegionOverride', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.seeded is bool
+        && (data.defaultRegionOverride == 'AUTO' || isValidProfileCode(data.defaultRegionOverride))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidResume(data) {
+      return data.keys().hasAll(['ownerId', 'region', 'fileName', 'headerLine', 'markdownContent', 'sourceType', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'region', 'label', 'regionGroup', 'roleTrack', 'routingKeywords', 'fileName', 'headerLine', 'markdownContent', 'sourceType', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && isValidProfileCode(data.region)
+        && (!('label' in data) || (data.label is string && data.label.size() <= 80))
+        && (!('regionGroup' in data) || (data.regionGroup is string && data.regionGroup.size() <= 80))
+        && (!('roleTrack' in data) || (data.roleTrack is string && data.roleTrack.size() <= 80))
+        && (!('routingKeywords' in data) || (data.routingKeywords is list && data.routingKeywords.size() <= 30 && (data.routingKeywords.size() == 0 || data.routingKeywords[0] is string)))
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
+        && data.headerLine is string && data.headerLine.size() <= 300
+        && data.markdownContent is string && data.markdownContent.size() >= 1 && data.markdownContent.size() <= 60000
+        && data.sourceType in ['markdown', 'pdf_extracted', 'seed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidJob(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'company', 'location', 'portal', 'url', 'normalizedUrl',
+          'dedupKey', 'detectedRegion', 'activeRegion', 'regionOverride', 'rawJd',
+          'status', 'fitScore', 'verdict', 'appliedAt', 'ingestedVia', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'company', 'location', 'portal', 'url', 'normalizedUrl',
+          'dedupKey', 'detectedRegion', 'activeRegion', 'regionOverride', 'rawJd',
+          'status', 'fitScore', 'verdict', 'appliedAt', 'ingestedVia', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.company is string && data.company.size() >= 1 && data.company.size() <= 160
+        && data.location is string && data.location.size() >= 1 && data.location.size() <= 160
+        && data.portal in ['LinkedIn', 'Indeed', 'Naukri', 'Foundit', 'StepStone', 'XING', 'Glassdoor', 'Instahyre', 'Company Portal', 'Other']
+        && data.url is string && data.url.size() <= 1000
+        && data.normalizedUrl is string && data.normalizedUrl.size() <= 1000
+        && data.dedupKey is string && data.dedupKey.size() >= 1 && data.dedupKey.size() <= 500
+        && isValidProfileCode(data.detectedRegion)
+        && isValidProfileCode(data.activeRegion)
+        && data.regionOverride is bool
+        && data.rawJd is string && data.rawJd.size() >= 1 && data.rawJd.size() <= 40000
+        && data.status in ['New', 'Shortlisted', 'Applied', 'Interviewing', 'Rejected', 'Skipped']
+        && (data.fitScore is int || data.fitScore is float) && data.fitScore >= -1 && data.fitScore <= 10
+        && data.verdict in ['Pending', 'Strong Fit', 'Stretch', 'Pivot Required', 'Skip']
+        && data.appliedAt is string && data.appliedAt.size() <= 64
+        && data.ingestedVia in ['manual', 'gmail_paste', 'gmail_oauth', 'webhook', 'seed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEvaluation(data) {
+      return data.keys().hasAll([
+          'ownerId', 'jobId', 'regionUsed', 'overallScore', 'verdict', 'oneLineSummary',
+          'seniorityAlignment', 'evidenceMatrix', 'strengths', 'weaknessesAndRisks',
+          'locationAndVisaCheck', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'jobId', 'regionUsed', 'overallScore', 'verdict', 'oneLineSummary',
+          'seniorityAlignment', 'evidenceMatrix', 'strengths', 'weaknessesAndRisks',
+          'locationAndVisaCheck', 'modelUsed', 'judgeNote', 'recommendedCandidates', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && isValidId(data.jobId)
+        && isValidProfileCode(data.regionUsed)
+        && (data.overallScore is int || data.overallScore is float) && data.overallScore >= 1 && data.overallScore <= 10
+        && data.verdict in ['Strong Fit', 'Stretch', 'Pivot Required', 'Skip']
+        && data.oneLineSummary is string && data.oneLineSummary.size() >= 1 && data.oneLineSummary.size() <= 1000
+        && data.seniorityAlignment is string && data.seniorityAlignment.size() >= 1 && data.seniorityAlignment.size() <= 2000
+        && data.evidenceMatrix is list && data.evidenceMatrix.size() >= 1 && data.evidenceMatrix.size() <= 15 && data.evidenceMatrix[0] is map
+        && data.strengths is list && data.strengths.size() <= 15 && (data.strengths.size() == 0 || data.strengths[0] is string)
+        && data.weaknessesAndRisks is list && data.weaknessesAndRisks.size() <= 15 && (data.weaknessesAndRisks.size() == 0 || data.weaknessesAndRisks[0] is string)
+        && data.locationAndVisaCheck is string && data.locationAndVisaCheck.size() >= 1 && data.locationAndVisaCheck.size() <= 1500
+        && (!('modelUsed' in data) || (data.modelUsed is string && data.modelUsed.size() <= 100))
+        && (!('judgeNote' in data) || (data.judgeNote is string && data.judgeNote.size() <= 1000))
+        && (!('recommendedCandidates' in data) || (data.recommendedCandidates is list && data.recommendedCandidates.size() <= 10 && (data.recommendedCandidates.size() == 0 || data.recommendedCandidates[0] is map)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVariant(data) {
+      return data.keys().hasAll([
+          'ownerId', 'jobId', 'regionUsed', 'tailoredSummary', 'prioritizedSkills',
+          'rewrittenBullets', 'coverLetter', 'needInputCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'jobId', 'regionUsed', 'tailoredSummary', 'prioritizedSkills',
+          'rewrittenBullets', 'coverLetter', 'needInputCount', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && isValidId(data.jobId)
+        && isValidProfileCode(data.regionUsed)
+        && data.tailoredSummary is string && data.tailoredSummary.size() >= 1 && data.tailoredSummary.size() <= 6000
+        && data.prioritizedSkills is list && data.prioritizedSkills.size() <= 40 && (data.prioritizedSkills.size() == 0 || data.prioritizedSkills[0] is string)
+        && data.rewrittenBullets is list && data.rewrittenBullets.size() <= 20 && (data.rewrittenBullets.size() == 0 || data.rewrittenBullets[0] is map)
+        && data.coverLetter is string && data.coverLetter.size() >= 1 && data.coverLetter.size() <= 12000
+        && data.needInputCount is int && data.needInputCount >= 0 && data.needInputCount <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrepKit(data) {
+      return data.keys().hasAll([
+          'ownerId', 'jobId', 'regionUsed', 'weakTopics', 'strongTopics',
+          'architecturePrompt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'jobId', 'regionUsed', 'weakTopics', 'strongTopics',
+          'architecturePrompt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && isValidId(data.jobId)
+        && isValidProfileCode(data.regionUsed)
+        && data.weakTopics is list && data.weakTopics.size() <= 15 && (data.weakTopics.size() == 0 || data.weakTopics[0] is map)
+        && data.strongTopics is list && data.strongTopics.size() <= 15 && (data.strongTopics.size() == 0 || data.strongTopics[0] is map)
+        && data.architecturePrompt is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function ownsParentJob(jobId) {
+      return exists(/databases/$(database)/documents/jobs/$(jobId))
+        && get(/databases/$(database)/documents/jobs/$(jobId)).data.ownerId == request.auth.uid;
+    }
+
+    function ownsParentJobAfter(jobId) {
+      return existsAfter(/databases/$(database)/documents/jobs/$(jobId))
+        && getAfter(/databases/$(database)/documents/jobs/$(jobId)).data.ownerId == request.auth.uid;
+    }
+
+    // --- Collection Rules ---
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && isVerified() && workspaceId == request.auth.uid && (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if false;
+      allow create: if isValidId(workspaceId)
+        && isVerified()
+        && workspaceId == request.auth.uid
+        && isValidWorkspace(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(workspaceId)
+        && isVerified()
+        && workspaceId == request.auth.uid
+        && isOwner(existing())
+        && isValidWorkspace(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'defaultRegionOverride', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /resumes/{resumeId} {
+      allow get: if isValidId(resumeId) && isVerified() && (
+        resource == null
+          ? (resumeId.size() > request.auth.uid.size() + 1 && resumeId[0:request.auth.uid.size() + 1] == request.auth.uid + '_')
+          : existing().ownerId == request.auth.uid
+      );
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(resumeId)
+        && isVerified()
+        && isValidResume(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(resumeId)
+        && isOwner(existing())
+        && isValidResume(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().region == existing().region
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'regionGroup', 'roleTrack', 'routingKeywords', 'fileName', 'headerLine', 'markdownContent', 'sourceType', 'updatedAt']);
+      allow delete: if isValidId(resumeId) && isOwner(existing());
+    }
+
+    match /jobs/{jobId} {
+      allow get: if isValidId(jobId) && isOwner(existing());
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(jobId)
+        && isVerified()
+        && isValidJob(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(jobId)
+        && isOwner(existing())
+        && isValidJob(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'appliedAt', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['activeRegion', 'regionOverride', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['fitScore', 'verdict', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'company', 'location', 'portal', 'url', 'normalizedUrl', 'dedupKey', 'rawJd', 'updatedAt'])
+        );
+      allow delete: if isValidId(jobId) && isOwner(existing());
+    }
+
+    match /evaluations/{evaluationId} {
+      allow get: if isValidId(evaluationId) && isVerified() && (
+        resource == null ? ownsParentJob(evaluationId) : existing().ownerId == request.auth.uid
+      );
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(evaluationId)
+        && isVerified()
+        && isValidEvaluation(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsParentJobAfter(incoming().jobId);
+      allow update: if isValidId(evaluationId)
+        && isOwner(existing())
+        && isValidEvaluation(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().jobId == existing().jobId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'regionUsed', 'overallScore', 'verdict', 'oneLineSummary', 'seniorityAlignment',
+          'evidenceMatrix', 'strengths', 'weaknessesAndRisks', 'locationAndVisaCheck',
+          'modelUsed', 'judgeNote', 'recommendedCandidates', 'updatedAt'
+        ]);
+      allow delete: if isValidId(evaluationId) && isOwner(existing());
+    }
+
+    match /variants/{variantId} {
+      allow get: if isValidId(variantId) && isVerified() && (
+        resource == null ? ownsParentJob(variantId) : existing().ownerId == request.auth.uid
+      );
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(variantId)
+        && isVerified()
+        && isValidVariant(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsParentJobAfter(incoming().jobId);
+      allow update: if isValidId(variantId)
+        && isOwner(existing())
+        && isValidVariant(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().jobId == existing().jobId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'regionUsed', 'tailoredSummary', 'prioritizedSkills', 'rewrittenBullets',
+          'coverLetter', 'needInputCount', 'updatedAt'
+        ]);
+      allow delete: if isValidId(variantId) && isOwner(existing());
+    }
+
+    match /prep_kits/{prepKitId} {
+      allow get: if isValidId(prepKitId) && isVerified() && (
+        resource == null ? ownsParentJob(prepKitId) : existing().ownerId == request.auth.uid
+      );
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(prepKitId)
+        && isVerified()
+        && isValidPrepKit(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsParentJobAfter(incoming().jobId);
+      allow update: if isValidId(prepKitId)
+        && isOwner(existing())
+        && isValidPrepKit(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().jobId == existing().jobId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'regionUsed', 'weakTopics', 'strongTopics', 'architecturePrompt', 'updatedAt'
+        ]);
+      allow delete: if isValidId(prepKitId) && isOwner(existing());
+    }
+  }
+}

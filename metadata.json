@@ -1,0 +1,8 @@
+{
+  "name": "Career Command Center",
+  "description": "Human-in-the-loop job matching, multi-region resume tailoring, and interview prep platform for managing multiple profiles across locations and roles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,425 @@
+{
+  "entities": {
+    "WorkspaceProfile": {
+      "title": "WorkspaceProfile",
+      "description": "Tracks per-user initialization state and default preferences.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "seeded": {
+          "type": "boolean"
+        },
+        "defaultRegionOverride": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "seeded", "defaultRegionOverride", "createdAt", "updatedAt"]
+    },
+    "BaseResume": {
+      "title": "BaseResume",
+      "description": "Master region-locked resume profile (GER or IND) for the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "region": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "regionGroup": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "roleTrack": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "routingKeywords": {
+          "type": "array"
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "headerLine": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "markdownContent": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60000
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["markdown", "pdf_extracted", "seed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "region", "fileName", "headerLine", "markdownContent", "sourceType", "createdAt", "updatedAt"]
+    },
+    "JobRecord": {
+      "title": "JobRecord",
+      "description": "Normalized job posting ingested from portal paste, Gmail alert, or webhook.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "company": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "location": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "portal": {
+          "type": "string",
+          "enum": ["LinkedIn", "Indeed", "Naukri", "Foundit", "StepStone", "XING", "Glassdoor", "Instahyre", "Company Portal", "Other"]
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "normalizedUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "dedupKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "detectedRegion": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "activeRegion": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "regionOverride": {
+          "type": "boolean"
+        },
+        "rawJd": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["New", "Shortlisted", "Applied", "Interviewing", "Rejected", "Skipped"]
+        },
+        "fitScore": {
+          "type": "number"
+        },
+        "verdict": {
+          "type": "string",
+          "enum": ["Pending", "Strong Fit", "Stretch", "Pivot Required", "Skip"]
+        },
+        "appliedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "ingestedVia": {
+          "type": "string",
+          "enum": ["manual", "gmail_paste", "gmail_oauth", "webhook", "seed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "company",
+        "location",
+        "portal",
+        "url",
+        "normalizedUrl",
+        "dedupKey",
+        "detectedRegion",
+        "activeRegion",
+        "regionOverride",
+        "rawJd",
+        "status",
+        "fitScore",
+        "verdict",
+        "appliedAt",
+        "ingestedVia",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FitEvaluation": {
+      "title": "FitEvaluation",
+      "description": "Structured Gemini fit assessment bound to a job and its active base resume.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "jobId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "regionUsed": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "overallScore": {
+          "type": "number"
+        },
+        "verdict": {
+          "type": "string",
+          "enum": ["Strong Fit", "Stretch", "Pivot Required", "Skip"]
+        },
+        "oneLineSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "seniorityAlignment": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "evidenceMatrix": {
+          "type": "array"
+        },
+        "strengths": {
+          "type": "array"
+        },
+        "weaknessesAndRisks": {
+          "type": "array"
+        },
+        "locationAndVisaCheck": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1500
+        },
+        "modelUsed": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "judgeNote": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "recommendedCandidates": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "jobId",
+        "regionUsed",
+        "overallScore",
+        "verdict",
+        "oneLineSummary",
+        "seniorityAlignment",
+        "evidenceMatrix",
+        "strengths",
+        "weaknessesAndRisks",
+        "locationAndVisaCheck",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ResumeVariant": {
+      "title": "ResumeVariant",
+      "description": "Tailored resume summary, reordered skills, rewritten bullets, and cover letter for a specific job.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "jobId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "regionUsed": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tailoredSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 6000
+        },
+        "prioritizedSkills": {
+          "type": "array"
+        },
+        "rewrittenBullets": {
+          "type": "array"
+        },
+        "coverLetter": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 12000
+        },
+        "needInputCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "jobId",
+        "regionUsed",
+        "tailoredSummary",
+        "prioritizedSkills",
+        "rewrittenBullets",
+        "coverLetter",
+        "needInputCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PrepKit": {
+      "title": "PrepKit",
+      "description": "Interview and technical study preparation pack for Shortlisted/Interviewing roles.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "jobId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "regionUsed": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "weakTopics": {
+          "type": "array"
+        },
+        "strongTopics": {
+          "type": "array"
+        },
+        "architecturePrompt": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "jobId",
+        "regionUsed",
+        "weakTopics",
+        "strongTopics",
+        "architecturePrompt",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/WorkspaceProfile" },
+      "description": "Per-user workspace initialization state."
+    },
+    "/resumes/{resumeId}": {
+      "schema": { "$ref": "#/entities/BaseResume" },
+      "description": "Region-locked base resume profiles (GER and IND) owned by a user."
+    },
+    "/jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/JobRecord" },
+      "description": "Ingested job postings with region routing, deduplication key, and pipeline status."
+    },
+    "/evaluations/{evaluationId}": {
+      "schema": { "$ref": "#/entities/FitEvaluation" },
+      "description": "Gemini structured fit evaluations linked to jobs."
+    },
+    "/variants/{variantId}": {
+      "schema": { "$ref": "#/entities/ResumeVariant" },
+      "description": "Tailored resume variants and cover letters linked to jobs."
+    },
+    "/prep_kits/{prepKitId}": {
+      "schema": { "$ref": "#/entities/PrepKit" },
+      "description": "Interview and architecture study prep kits linked to jobs."
+    }
+  }
+}
