@@ -13,15 +13,16 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
-export const SCOPES = [
+// Primary Google Sign-In requests ONLY basic identity scopes (email/profile) so any
+// Google account with the app link can sign in without hitting restricted Gmail OAuth gates.
+const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Optional read-only Gmail scope requested ONLY when the user explicitly clicks
+// "Connect Gmail" inside Ingestion Hub.
+export const GMAIL_SCOPES = [
   'https://www.googleapis.com/auth/gmail.readonly',
 ];
-
-const googleProvider = new GoogleAuthProvider();
-for (const scope of SCOPES) {
-  googleProvider.addScope(scope);
-}
-googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 // In-memory only cache for the OAuth access token (never stored in localStorage/sessionStorage).
 let cachedAccessToken: string | null = null;
@@ -105,28 +106,44 @@ export async function testFirestoreConnection(): Promise<{
   }
 }
 
+export function formatAuthErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+
+  if (code === 'auth/unauthorized-domain' || raw.includes('auth/unauthorized-domain')) {
+    return 'This website domain is not yet authorized in Firebase Authentication → Settings → Authorized domains.';
+  }
+  if (code === 'auth/popup-blocked' || raw.includes('auth/popup-blocked')) {
+    return 'Your browser blocked the Google sign-in popup. Please allow popups for this site and try again.';
+  }
+  if (code === 'auth/popup-closed-by-user' || raw.includes('auth/popup-closed-by-user')) {
+    return 'Sign-in window was closed before completing login. Please try again.';
+  }
+  if (code === 'auth/network-request-failed' || raw.includes('auth/network-request-failed')) {
+    return 'Network error while reaching Google sign-in. Check your connection and try again.';
+  }
+  if (/access_denied|403|not completed the google verification/i.test(raw)) {
+    return 'Google blocked access to this account during sign-in (OAuth consent screen may still be in Testing mode or requesting restricted Gmail access).';
+  }
+  return raw || 'Sign-in was cancelled or blocked.';
+}
+
 export async function signInWithGoogle(loginHint?: string): Promise<{
   user: User;
   accessToken: string | null;
 }> {
-  if (loginHint) {
-    const hintProvider = new GoogleAuthProvider();
-    for (const scope of SCOPES) {
-      hintProvider.addScope(scope);
-    }
-    hintProvider.setCustomParameters({ login_hint: loginHint });
-    const result = await signInWithPopup(auth, hintProvider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    cachedAccessToken = credential?.accessToken ?? null;
-    return { user: result.user, accessToken: cachedAccessToken };
-  }
-  const result = await signInWithPopup(auth, googleProvider);
-  const credential = GoogleAuthProvider.credentialFromResult(result);
-  cachedAccessToken = credential?.accessToken ?? null;
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters(
+    loginHint ? { login_hint: loginHint } : { prompt: 'select_account' }
+  );
+  const result = await signInWithPopup(auth, provider);
   return { user: result.user, accessToken: cachedAccessToken };
 }
 
-export async function connectSecondaryGmailAccount(): Promise<{
+export async function connectGmailAccount(loginHint?: string): Promise<{
   email: string;
   accessToken: string;
 }> {
@@ -137,8 +154,12 @@ export async function connectSecondaryGmailAccount(): Promise<{
     initializeApp(firebaseConfig, secondaryAppName);
   const secondaryAuth = getAuth(secondaryApp);
   const secondaryProvider = new GoogleAuthProvider();
-  secondaryProvider.addScope('https://www.googleapis.com/auth/gmail.readonly');
-  secondaryProvider.setCustomParameters({ prompt: 'select_account' });
+  for (const scope of GMAIL_SCOPES) {
+    secondaryProvider.addScope(scope);
+  }
+  secondaryProvider.setCustomParameters(
+    loginHint ? { login_hint: loginHint } : { prompt: 'select_account' }
+  );
 
   const result = await signInWithPopup(secondaryAuth, secondaryProvider);
   const credential = GoogleAuthProvider.credentialFromResult(result);
@@ -152,6 +173,13 @@ export async function connectSecondaryGmailAccount(): Promise<{
     throw new Error('Could not obtain a Gmail access token from that Google account.');
   }
   return { email, accessToken };
+}
+
+export async function connectSecondaryGmailAccount(): Promise<{
+  email: string;
+  accessToken: string;
+}> {
+  return connectGmailAccount();
 }
 
 export async function signOutUser() {

@@ -621,6 +621,12 @@ export function LandingSignInPage({ onSignIn, authNotice }: LandingSignInPagePro
             <a href="#how-it-works" className="hover:text-slate-900 dark:hover:text-slate-200 transition-colors">
               How It Works
             </a>
+            <a href="/privacy" className="hover:text-slate-900 dark:hover:text-slate-200 transition-colors">
+              Privacy Policy
+            </a>
+            <a href="/terms" className="hover:text-slate-900 dark:hover:text-slate-200 transition-colors">
+              Terms of Service
+            </a>
           </div>
           <div>Private workspace · Human-in-the-loop job matching</div>
         </div>

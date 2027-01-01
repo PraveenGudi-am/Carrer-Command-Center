@@ -52,9 +52,7 @@ import {
 import {
   DEFAULT_ADMIN_EMAILS,
   DEFAULT_STANDARD_USER_EMAILS,
-  buildEffectiveAllowlist,
   createRateLimiter,
-  isEmailAllowed,
   isSafeHttpUrl,
   parseEmailAllowlist,
   resolveUserRole,
@@ -360,16 +358,6 @@ async function startServer() {
       ? configuredAdminEmails
       : new Set<string>(DEFAULT_ADMIN_EMAILS);
   const standardUserOnlySet = new Set<string>(DEFAULT_STANDARD_USER_EMAILS);
-  const allowedUserEmailSet = new Set<string>([
-    ...DEFAULT_STANDARD_USER_EMAILS,
-    ...parseEmailAllowlist(process.env.ALLOWED_USER_EMAILS),
-  ]);
-  const ownerEmailAllowlist = parseEmailAllowlist(process.env.OWNER_EMAIL_ALLOWLIST);
-  const effectiveAllowlist = buildEffectiveAllowlist(
-    ownerEmailAllowlist,
-    adminEmailSet,
-    allowedUserEmailSet
-  );
 
   const requireFirebaseAuth = async (
     req: AuthenticatedRequest,
@@ -392,11 +380,10 @@ async function startServer() {
       res.status(401).json({ error: verified.reason });
       return;
     }
-    if (!isEmailAllowed(verified.user.email, verified.user.emailVerified, effectiveAllowlist)) {
+    // Open access for any verified Google account; admin endpoints remain strictly guarded by requireAdmin.
+    if (!verified.user.emailVerified) {
       res.status(403).json({
-        error: effectiveAllowlist.size > 0
-          ? 'Access restricted to authorized accounts for this workspace.'
-          : 'A verified Google email address is required.',
+        error: 'A verified Google email address is required.',
       });
       return;
     }
@@ -458,7 +445,7 @@ async function startServer() {
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
       webhookSecretConfigured: Boolean(process.env.INGEST_WEBHOOK_SECRET),
       authRequired: true,
-      ownerAllowlistEnabled: effectiveAllowlist.size > 0,
+      ownerAllowlistEnabled: false,
     });
   });
 

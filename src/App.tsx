@@ -15,13 +15,16 @@ import { DashboardView } from './components/DashboardView.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { IngestionHubView, type BatchEvalSummaryRow } from './components/IngestionHubView.tsx';
 import { LandingSignInPage } from './components/LandingSignInPage.tsx';
+import { LegalPage } from './components/LegalPage.tsx';
 import { PipelineView } from './components/PipelineView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import { apiFetch } from './lib/apiClient.ts';
 import {
   auth,
   clearGmailAccessToken,
+  connectGmailAccount,
   connectSecondaryGmailAccount,
+  formatAuthErrorMessage,
   getGmailAccessToken,
   signInWithGoogle,
   signOutUser,
@@ -152,10 +155,25 @@ function writeLocalBackup(jobs: JobRecord[], evaluations: Record<string, FitEval
   }
 }
 
+function readLegalRoute(): 'privacy' | 'terms' | null {
+  if (typeof window === 'undefined') return null;
+  const p = window.location.pathname.replace(/\/+$/, '');
+  if (p === '/privacy') return 'privacy';
+  if (p === '/terms') return 'terms';
+  return null;
+}
+
 function WorkspaceApp() {
+  const [legalRoute, setLegalRoute] = useState<'privacy' | 'terms' | null>(() => readLegalRoute());
   const [navSection, setNavSection] = useState<NavSection>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+
+  useEffect(() => {
+    const onPopState = () => setLegalRoute(readLegalRoute());
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -225,8 +243,10 @@ function WorkspaceApp() {
     return unsub;
   }, []);
 
+  const userId = user?.uid ?? null;
+
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !userId) return;
     let cancelled = false;
     apiFetch('/api/me')
       .then((res) => (res.ok ? res.json() : null))
@@ -240,17 +260,17 @@ function WorkspaceApp() {
     return () => {
       cancelled = true;
     };
-  }, [authReady, user]);
+  }, [authReady, userId]);
 
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !userId) return;
     let cancelled = false;
     setLoadingWorkspace(true);
-    ensureSeedAndLoadWorkspace(user.uid)
+    ensureSeedAndLoadWorkspace(userId)
       .then(async (data) => {
         if (cancelled) return;
         const localBackup = readLocalResumesBackup() || [];
-        const { merged, toUpload } = pickResumesToAutoSync(data.resumes, localBackup, user.uid);
+        const { merged, toUpload } = pickResumesToAutoSync(data.resumes, localBackup, userId);
         setResumes(merged);
         writeLocalResumesBackup(merged);
         setJobs(data.jobs);
@@ -299,19 +319,33 @@ function WorkspaceApp() {
     return () => {
       cancelled = true;
     };
-  }, [authReady, user]);
+  }, [authReady, userId]);
 
   const handleSignIn = async (loginHint?: string) => {
     setAuthNotice(null);
     try {
-      const result = await signInWithGoogle(loginHint);
-      if (result.accessToken) {
-        setGmailToken(result.accessToken);
-      }
+      await signInWithGoogle(loginHint);
     } catch (err) {
-      setAuthNotice(
-        err instanceof Error ? err.message : 'Sign-in was cancelled or blocked.'
-      );
+      setAuthNotice(formatAuthErrorMessage(err));
+    }
+  };
+
+  const handleConnectGmail = async () => {
+    setAuthNotice(null);
+    try {
+      const account = await connectGmailAccount(user?.email || undefined);
+      if (user?.email && account.email.toLowerCase() === user.email.toLowerCase()) {
+        setGmailToken(account.accessToken);
+        return;
+      }
+      setSecondaryGmailAccounts((prev) => {
+        const filtered = prev.filter(
+          (a) => a.email.toLowerCase() !== account.email.toLowerCase()
+        );
+        return [...filtered, { ...account, isPrimary: false }];
+      });
+    } catch (err) {
+      throw new Error(formatAuthErrorMessage(err));
     }
   };
 
@@ -352,11 +386,7 @@ function WorkspaceApp() {
         return [...filtered, { ...account, isPrimary: false }];
       });
     } catch (err) {
-      setAuthNotice(
-        err instanceof Error
-          ? err.message
-          : 'Could not connect second Gmail account.'
-      );
+      throw new Error(formatAuthErrorMessage(err));
     }
   };
 
@@ -1062,6 +1092,18 @@ function WorkspaceApp() {
     setNavSection('pipeline');
   };
 
+  if (legalRoute) {
+    return (
+      <LegalPage
+        page={legalRoute}
+        onBack={() => {
+          window.history.pushState({}, '', '/');
+          setLegalRoute(null);
+        }}
+      />
+    );
+  }
+
   if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
@@ -1333,7 +1375,7 @@ function WorkspaceApp() {
               onStopBatch={handleStopBatch}
               onOpenJobWorkspace={openJobWorkspace}
               gmailAccounts={gmailAccounts}
-              onConnectGmail={() => handleSignIn(user?.email || undefined)}
+              onConnectGmail={handleConnectGmail}
               onAddSecondaryGmail={handleAddSecondaryGmail}
               onRemoveSecondaryGmail={handleRemoveSecondaryGmail}
               onClearPrimaryGmailToken={() => {

@@ -6,6 +6,7 @@ import {
   getDocs,
   limit,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -40,36 +41,61 @@ function toIso(val: unknown): string | undefined {
   return typeof val === 'string' ? val : undefined;
 }
 
+const inFlightWorkspaceLoads = new Map<string, Promise<WorkspaceData>>();
+
 export async function ensureSeedAndLoadWorkspace(uid: string): Promise<WorkspaceData> {
+  const existingLoad = inFlightWorkspaceLoads.get(uid);
+  if (existingLoad) {
+    return existingLoad;
+  }
+  const loadPromise = loadWorkspaceInternal(uid).finally(() => {
+    inFlightWorkspaceLoads.delete(uid);
+  });
+  inFlightWorkspaceLoads.set(uid, loadPromise);
+  return loadPromise;
+}
+
+async function loadWorkspaceInternal(uid: string): Promise<WorkspaceData> {
   const workspacePath = `workspaces/${uid}`;
   const workspaceRef = doc(db, 'workspaces', uid);
 
-  let workspaceExists = false;
   let defaultRegionOverride: 'AUTO' | RegionCode = 'AUTO';
 
   try {
-    const snap = await getDoc(workspaceRef);
-    if (snap.exists()) {
-      workspaceExists = true;
-      const d = snap.data();
-      if (typeof d.defaultRegionOverride === 'string' && d.defaultRegionOverride.trim()) {
-        defaultRegionOverride = d.defaultRegionOverride.trim();
+    defaultRegionOverride = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(workspaceRef);
+      if (snap.exists()) {
+        const d = snap.data();
+        if (typeof d.defaultRegionOverride === 'string' && d.defaultRegionOverride.trim()) {
+          return d.defaultRegionOverride.trim() as 'AUTO' | RegionCode;
+        }
+        return 'AUTO';
       }
-    }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.GET, workspacePath);
-  }
-
-  if (!workspaceExists) {
-    try {
-      await setDoc(workspaceRef, {
+      tx.set(workspaceRef, {
         ownerId: uid,
         seeded: true,
         defaultRegionOverride: 'AUTO',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    } catch (err) {
+      return 'AUTO';
+    });
+  } catch (err) {
+    // Handle edge case where another tab created the workspace simultaneously; only recover if it now exists and is readable.
+    let recovered = false;
+    try {
+      const retrySnap = await getDoc(workspaceRef);
+      if (retrySnap.exists()) {
+        const d = retrySnap.data();
+        if (typeof d.defaultRegionOverride === 'string' && d.defaultRegionOverride.trim()) {
+          defaultRegionOverride = d.defaultRegionOverride.trim() as 'AUTO' | RegionCode;
+        }
+        recovered = true;
+      }
+    } catch {
+      recovered = false;
+    }
+    if (!recovered) {
       handleFirestoreError(err, OperationType.WRITE, workspacePath);
     }
   }

@@ -375,9 +375,13 @@ export function IngestionHubView({
     try {
       await onConnectGmail();
     } catch (err) {
+      const base = err instanceof Error ? err.message : 'Google Sign-In failed.';
+      const hint = /closed before completing|access_denied|403|testing mode/i.test(base)
+        ? `${base} If Google showed "Error 403: access_denied", the app owner needs to add your email under Test users (or publish the OAuth consent screen) in Google Cloud Console. Meanwhile, you can use "Paste Alert Email Body" right now.`
+        : base;
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Google Sign-In failed.',
+        text: hint,
       });
     } finally {
       setConnectingGoogle(false);
@@ -1213,13 +1217,11 @@ export function IngestionHubView({
               <div className="space-y-1">
                 <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   {isSignedIn
-                    ? 'Refresh Gmail Access for This Session'
+                    ? 'Connect Gmail to Scan Job Alert Digests (Optional)'
                     : 'Connect Gmail to Scan Job Alert Digests'}
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-400 max-w-xl leading-relaxed">
-                  {isSignedIn
-                    ? 'Your resume profiles, jobs, and evaluations stay saved to your account. Google keeps Gmail read access temporary (never stored on disk), so click once to reconnect when scanning new alerts.'
-                    : 'Authorize read-only Gmail access to scan alerts from LinkedIn, Indeed, Naukri, Foundit, StepStone, XING, Glassdoor, Instahyre, ZipRecruiter, Dice, Wellfound, and Monster. You can link multiple Gmail inboxes without storing any passwords.'}
+                  Authorize optional read-only Gmail access to scan alerts from LinkedIn, Indeed, Naukri, Foundit, StepStone, XING, Glassdoor, Instahyre, ZipRecruiter, Dice, Wellfound, and Monster. Access stays in memory only for this session. If Google blocks Gmail access while the OAuth consent screen is in Testing mode, use <strong className="font-medium text-slate-800 dark:text-slate-200">Paste Alert Email Body</strong> anytime without connecting Gmail.
                 </p>
               </div>
               <button
@@ -1243,7 +1245,7 @@ export function IngestionHubView({
                   {connectingGoogle
                     ? 'Connecting...'
                     : isSignedIn
-                    ? 'Reconnect Gmail'
+                    ? 'Connect Gmail'
                     : 'Sign in with Google'}
                 </span>
               </button>
