@@ -25,6 +25,7 @@ import {
   getResumeRegionGroup,
   getResumeRoleTrack,
 } from '../lib/resumeGuards.ts';
+import { currentEvaluation, draftWordingCoverage } from '../lib/evaluationPresentation.ts';
 import { buildVerdictDetails, deriveApplicationDecision } from '../lib/verdictDetails.ts';
 import type {
   BaseResume,
@@ -119,7 +120,7 @@ export function PipelineView({
   } | null>(null);
 
   const selectedJob = jobs.find((j) => j.id === selectedJobId) || null;
-  const selectedEval = selectedJob ? evaluations[selectedJob.id] || null : null;
+  const selectedEval = selectedJob ? currentEvaluation(selectedJob, resumes, evaluations[selectedJob.id]) || null : null;
   const selectedVariant = selectedJob ? variants[selectedJob.id] || null : null;
   const selectedPrep = selectedJob ? prepKits[selectedJob.id] || null : null;
   const activeBaseResume = selectedJob
@@ -166,6 +167,9 @@ export function PipelineView({
   };
 
   if (selectedJob && activeBaseResume) {
+    const draftCoverage = selectedEval && variantDraft
+      ? draftWordingCoverage(selectedEval, activeBaseResume, variantDraft)
+      : null;
     const safeUrl = sanitizeExternalUrl(selectedJob.url);
     const isEvalBusy =
       busyAction?.jobId === selectedJob.id && busyAction.type === 'eval';
@@ -297,6 +301,7 @@ export function PipelineView({
                     score: selectedJob.fitScore,
                     verdict: selectedJob.verdict,
                     evidenceMatrix: selectedEval?.evidenceMatrix,
+                    confidenceLevel: selectedEval?.confidenceLevel,
                   })}
                   href={sanitizeExternalUrl(selectedJob.url)}
                 />
@@ -343,7 +348,7 @@ export function PipelineView({
                   Fit Assessment — {getResumeRegionGroup(activeBaseResume)} · {getResumeRoleTrack(activeBaseResume)}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Evaluated strictly against {activeBaseResume.fileName} ({activeBaseResume.headerLine || 'header not set'}).
+                  {selectedEval ? 'Evaluated against' : 'Evaluation will use'} {activeBaseResume.fileName} ({activeBaseResume.headerLine || 'header not set'}).
                 </p>
               </div>
               <button
@@ -368,7 +373,7 @@ export function PipelineView({
             {!selectedEval ? (
               <div className="py-12 text-center space-y-3">
                 <p className="text-sm text-slate-500 dark:text-slate-400">
-                  This role has not been evaluated against your {selectedJob.activeRegion} base resume yet.
+                  {evaluations[selectedJob.id] ? 'Saved evaluation is outdated (scoring method, JD or active resume changed). Re-evaluate to see current fit and terminology coverage.' : `This role has not been evaluated against your ${selectedJob.activeRegion} base resume yet.`}
                 </p>
                 <button
                   type="button"
@@ -496,12 +501,14 @@ export function PipelineView({
                         strengths: selectedEval.strengths,
                         weaknessesAndRisks: selectedEval.weaknessesAndRisks,
                         evidenceMatrix: selectedEval.evidenceMatrix,
+                        atsCoverage: selectedEval.atsCoverage,
+                        confidenceLevel: selectedEval.confidenceLevel,
                       });
                       return (
                         <>
                           <div className="flex flex-wrap items-center gap-2.5">
                             <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                              Hiring Manager Verdict
+                              Application guidance
                             </span>
                             <DecisionTag
                               decision={details.decision}
@@ -522,7 +529,7 @@ export function PipelineView({
                                     : 'Snippet Only'}
                               </span>
                             )}
-                            {selectedEval.scoringMethod === 'deterministic_v2' && (
+                            {selectedEval.scoringMethod === 'deterministic_v3' && (
                               <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                                 Deterministic weighted score
                               </span>
@@ -672,28 +679,38 @@ export function PipelineView({
                       <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                            ATS Keyword Coverage
+                            Base résumé · JD wording (ATS proxy)
                           </span>
                           <span className="font-mono tabular-nums text-xs font-semibold text-slate-900 dark:text-slate-100">
-                            {selectedEval.atsCoverage.percentage}% (
-                            {selectedEval.atsCoverage.matchedCount}/
-                            {selectedEval.atsCoverage.totalCount})
+                            {selectedEval.atsCoverage.totalCount > 0
+                              ? `${selectedEval.atsCoverage.percentage}% (${selectedEval.atsCoverage.matchedCount}/${selectedEval.atsCoverage.totalCount})`
+                              : 'N/A'}
                           </span>
                         </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Exact wording of JD requirement terms in the evaluated base résumé. This is an ATS proxy, not a screening probability. Fit measures weighted evidence; a high fit can still need wording changes.
+                        </p>
+                        {!!selectedEval.atsCoverage.supportedMissingKeywords?.length && (
+                          <div className="text-[11px] text-amber-700 dark:text-amber-400 leading-relaxed">
+                            <strong>Potential truthful rewording:</strong>{' '}
+                            {selectedEval.atsCoverage.supportedMissingKeywords.join(', ')}.
+                            Verify the equivalence before adding these terms. Missing experience is not fixed by rewording.
+                          </div>
+                        )}
                         {selectedEval.atsCoverage.matchedKeywords.length > 0 && (
                           <div className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
                             <span className="font-semibold text-emerald-700 dark:text-emerald-400">
                               Matched:{' '}
                             </span>
-                            {selectedEval.atsCoverage.matchedKeywords.slice(0, 10).join(', ')}
+                            {selectedEval.atsCoverage.matchedKeywords.join(', ')}
                           </div>
                         )}
                         {selectedEval.atsCoverage.missingKeywords.length > 0 && (
                           <div className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
                             <span className="font-semibold text-amber-700 dark:text-amber-400">
-                              Missing:{' '}
+                              Missing wording (review evidence):{' '}
                             </span>
-                            {selectedEval.atsCoverage.missingKeywords.slice(0, 10).join(', ')}
+                            {selectedEval.atsCoverage.missingKeywords.join(', ')}
                           </div>
                         )}
                       </div>
@@ -826,13 +843,23 @@ export function PipelineView({
         {/* TAB 2: Tailor Documents (Side-by-Side Workspace) */}
         {activeTab === 'tailor' && (
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-6">
+            {draftCoverage && selectedEval?.atsCoverage && (
+              <div className="no-print rounded-lg border border-sky-500/25 bg-sky-500/5 p-3 text-xs space-y-1">
+                <div className="font-semibold text-slate-900 dark:text-slate-100">
+                  JD wording: base résumé {selectedEval.atsCoverage.percentage}% → draft highlights {draftCoverage.percentage}% ({draftCoverage.matchedCount}/{draftCoverage.totalCount})
+                </div>
+                <p className="text-slate-600 dark:text-slate-400">
+                  Same JD terms, excluding the cover letter and lines tagged [NEED INPUT]. Highlights are not a complete résumé; this is a wording check, not a new fit or ATS pass score. Verify every draft claim before submitting.
+                </p>
+              </div>
+            )}
             <div className="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
               <div>
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                   Tailored Resume & Cover Letter Workspace
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Side-by-side comparison against {activeBaseResume.fileName}. Unverified additions are tagged [NEED INPUT] for manual review.
+                  Side-by-side comparison against {activeBaseResume.fileName}. Unverified additions are tagged [NEED INPUT] for manual review. Fit remains the score of the evaluated base résumé, not the draft.
                 </p>
               </div>
 
@@ -1471,7 +1498,8 @@ export function PipelineView({
                       decision={deriveApplicationDecision({
                         score: job.fitScore,
                         verdict: job.verdict,
-                        evidenceMatrix: evaluations[job.id]?.evidenceMatrix,
+                        evidenceMatrix: currentEvaluation(job, resumes, evaluations[job.id])?.evidenceMatrix,
+                        confidenceLevel: currentEvaluation(job, resumes, evaluations[job.id])?.confidenceLevel,
                       })}
                       href={safeUrl}
                     />

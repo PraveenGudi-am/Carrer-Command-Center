@@ -19,6 +19,8 @@ import { LegalPage } from './components/LegalPage.tsx';
 import { PipelineView } from './components/PipelineView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import { apiFetch } from './lib/apiClient.ts';
+import { currentEvaluation, displayJobScore } from './lib/evaluationPresentation.ts';
+import { SCORING_METHOD, evaluationJdHash } from './lib/deterministicScoring.ts';
 import {
   auth,
   clearGmailAccessToken,
@@ -627,7 +629,9 @@ function WorkspaceApp() {
         normalizedUrl: normalizeJobUrl(cand.url),
         dedupKey: cand.dedupKey,
       });
-      if (existing && existing.fitScore >= 0) {
+      if (existing && currentEvaluation(existing, resumes, workingEvals[existing.id]) &&
+          workingEvals[existing.id].overallScore >= 0 &&
+          (cand.rawJd.trim().length < 450 || evaluationJdHash(cand.rawJd) === evaluationJdHash(existing.rawJd))) {
         skippedAlreadyScored += 1;
         return false;
       }
@@ -781,8 +785,8 @@ function WorkspaceApp() {
             fastBatch: fastMode,
             useJudge,
             jdEnriched,
-            cachedRequirements: existingEval?.extractedRequirements,
-            cachedRequirementsHash: existingEval?.requirementsJdHash,
+            cachedRequirements: existingEval?.scoringMethod === SCORING_METHOD ? existingEval.extractedRequirements : undefined,
+            cachedRequirementsHash: existingEval?.scoringMethod === SCORING_METHOD ? existingEval.requirementsJdHash : undefined,
           }),
         });
         const evalData = (await evalRes.json()) as {
@@ -936,8 +940,8 @@ function WorkspaceApp() {
           candidateResumes: candidateResumes.length >= 2 ? candidateResumes : undefined,
           useJudge: true,
           jdEnriched: job.rawJd.trim().length >= 900,
-          cachedRequirements: existingEval?.extractedRequirements,
-          cachedRequirementsHash: existingEval?.requirementsJdHash,
+          cachedRequirements: existingEval?.scoringMethod === SCORING_METHOD ? existingEval.extractedRequirements : undefined,
+          cachedRequirementsHash: existingEval?.scoringMethod === SCORING_METHOD ? existingEval.requirementsJdHash : undefined,
         }),
       });
       const data = (await res.json()) as {
@@ -999,7 +1003,7 @@ function WorkspaceApp() {
         body: JSON.stringify({
           job,
           baseResume,
-          evaluation: evaluations[job.id] || null,
+          evaluation: currentEvaluation(job, resumes, evaluations[job.id]) || null,
         }),
       });
       const data = (await res.json()) as {
@@ -1050,7 +1054,7 @@ function WorkspaceApp() {
         body: JSON.stringify({
           job,
           baseResume,
-          evaluation: evaluations[job.id] || null,
+          evaluation: currentEvaluation(job, resumes, evaluations[job.id]) || null,
         }),
       });
       const data = (await res.json()) as {
@@ -1313,7 +1317,7 @@ function WorkspaceApp() {
 
           {navSection === 'dashboard' && (
             <DashboardView
-              jobs={jobs}
+              jobs={jobs.map((job) => displayJobScore(job, currentEvaluation(job, resumes, evaluations[job.id])))}
               resumes={resumes}
               onNavigate={(sec) => {
                 setNavSection(sec);
@@ -1333,7 +1337,7 @@ function WorkspaceApp() {
 
           {navSection === 'pipeline' && (
             <PipelineView
-              jobs={jobs}
+              jobs={jobs.map((job) => displayJobScore(job, currentEvaluation(job, resumes, evaluations[job.id])))}
               resumes={resumes}
               evaluations={evaluations}
               variants={variants}
@@ -1365,7 +1369,7 @@ function WorkspaceApp() {
 
           {navSection === 'ingestion' && (
             <IngestionHubView
-              existingJobs={jobs}
+              existingJobs={jobs.map((job) => displayJobScore(job, currentEvaluation(job, resumes, evaluations[job.id])))}
               evaluations={evaluations}
               resumes={resumes}
               isSignedIn={Boolean(user)}

@@ -12,6 +12,8 @@ import type {
   StoredRequirement,
 } from '../types.ts';
 
+export const SCORING_METHOD = 'deterministic_v3';
+export const ATS_COVERAGE_METHOD = 'jd_requirements_v1';
 export const MUST_HAVE_WEIGHT = 3;
 export const NICE_TO_HAVE_WEIGHT = 1;
 export const MUST_HAVE_GAP_CAP = 5.9;
@@ -352,7 +354,10 @@ export function isQuoteRelevantToRequirement(params: {
     return false;
   }
 
-  const anchors = extractRequirementAnchors(params.requirement, params.matchTerms);
+  const explicitAnchors = extractRequirementAnchors('', params.matchTerms).filter((term) => !['production', 'platform', 'architecture', 'enterprise', 'business'].includes(term));
+  const anchors = explicitAnchors.length > 0 && (params.category === 'skills' || params.category === 'domain')
+    ? explicitAnchors
+    : extractRequirementAnchors(params.requirement, params.matchTerms);
 
   // If the requirement explicitly names specific anchors (e.g., "rust", "kubernetes", "java", "c++", "sql", "aws"),
   // at least one anchor (or accepted synonym) MUST appear as a whole word inside the quote.
@@ -538,53 +543,63 @@ export function normalizeEligibilityGates(
   };
 }
 
+/** Use the same input boundaries as the evaluator when checking saved evaluation provenance. */
+export function evaluationResumeText(resume: { headerLine?: string; markdownContent?: string }): string {
+  return `${resume.headerLine || ''}\n${(resume.markdownContent || '').slice(0, 50_000)}`;
+}
+
+export function evaluationJdHash(rawJd: string): string {
+  return computeJdContentHash(rawJd.trim().slice(0, 30_000));
+}
+
 /**
- * Extracts significant technical/domain keywords from the JD and measures whole-word coverage in the full resume.
+ * Exact wording coverage of the rubric's JD-backed terminology, independent of evidence fit.
+ * Synonyms absent from the posting may support fit, but are not counted as JD wording.
+ * Count distinct terms once, including phrases; never mine the entire posting for frequent words.
  */
-export function computeAtsCoverage(rawJd: string, fullResumeText: string): AtsCoverage {
+export function computeAtsCoverage(
+  rawJd: string,
+  fullResumeText: string,
+  requirements: Array<StoredRequirement & { status?: EvidenceMatrixItem['status'] }>,
+  sufficientEvidence = true
+): AtsCoverage {
   const jdNorm = normalizeForQuoteMatch(rawJd);
   const resumeNorm = normalizeForQuoteMatch(fullResumeText);
-
-  const freq = new Map<string, number>();
-  for (const tok of jdNorm.split(' ')) {
-    if (!tok || tok.length < 2) continue;
-    if (/^\d+\+?$/.test(tok)) continue;
-    if (STOP_WORDS.has(tok)) continue;
-    if (tok.length < 4 && !isShortKnownSkill(tok)) continue;
-    freq.set(tok, (freq.get(tok) || 0) + 1);
-  }
-
-  const rankedTerms = Array.from(freq.entries())
-    .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
-    .slice(0, 45)
-    .map(([term]) => term);
-
-  if (rankedTerms.length === 0) {
-    return {
-      matchedCount: 0,
-      totalCount: 0,
-      percentage: 0,
-      matchedKeywords: [],
-      missingKeywords: [],
-    };
-  }
-
-  const matchedKeywords: string[] = [];
-  const missingKeywords: string[] = [];
-  for (const term of rankedTerms) {
-    if (containsWholePhrase(resumeNorm, term)) {
-      matchedKeywords.push(term);
-    } else {
-      missingKeywords.push(term);
+  const genericStandalone = new Set(['production', 'platform', 'architecture', 'enterprise', 'business', 'internal', 'external']);
+  const isJdTerm = (term: string) =>
+    !genericStandalone.has(term) &&
+    term.split(' ').some((word) => !STOP_WORDS.has(word) &&
+      !/^\d+\+?$/.test(word) && (word.length >= 4 || isShortKnownSkill(word))) &&
+    containsWholePhrase(jdNorm, term);
+  const terms = new Map<string, boolean>();
+  if (sufficientEvidence && resumeNorm) {
+    for (const requirement of requirements) {
+      const explicit = (requirement.matchTerms || []).map(normalizeForQuoteMatch).filter(isJdTerm);
+      const candidates = explicit.length ? explicit :
+        extractRequirementAnchors(requirement.requirement).filter(isJdTerm);
+      const distinct = [...new Set(candidates)];
+      // Do not separately reward a shorter sub-phrase of a more specific term in the same requirement.
+      for (const term of distinct.filter((t) => !distinct.some((other) =>
+        other !== t && containsWholePhrase(other, t)))) {
+        // If a term appears in different requirements, only suggest rewording if every
+        // associated requirement is supported by verified Strong Match evidence.
+        terms.set(term, (terms.get(term) ?? true) && requirement.status === 'Strong Match');
+      }
     }
   }
-
+  const matchedKeywords = [...terms.keys()].filter((term) => containsWholePhrase(resumeNorm, term));
+  const missingKeywords = [...terms.keys()].filter((term) => !containsWholePhrase(resumeNorm, term));
+  const totalCount = terms.size;
   return {
+    method: ATS_COVERAGE_METHOD,
+    jdHash: evaluationJdHash(rawJd),
+    resumeHash: computeJdContentHash(fullResumeText),
     matchedCount: matchedKeywords.length,
-    totalCount: rankedTerms.length,
-    percentage: Math.round((matchedKeywords.length / rankedTerms.length) * 100),
-    matchedKeywords: matchedKeywords.slice(0, 25),
-    missingKeywords: missingKeywords.slice(0, 25),
+    totalCount,
+    percentage: totalCount ? Math.round(matchedKeywords.length / totalCount * 100) : 0,
+    matchedKeywords,
+    missingKeywords,
+    supportedMissingKeywords: missingKeywords.filter((term) => terms.get(term)),
   };
 }
 
@@ -639,7 +654,7 @@ export function computeDeterministicEvaluation(input: {
     input.fullResumeText,
     input.rawJd
   );
-  const atsCoverage = computeAtsCoverage(input.rawJd, input.fullResumeText);
+
 
   let verifiedQuotesCount = 0;
   let unverifiedQuotesCount = 0;
@@ -671,7 +686,7 @@ export function computeDeterministicEvaluation(input: {
         unverifiedQuotesCount += 1;
         status = 'Gap';
         const downgradeNote = '[NEED INPUT] Quote not found verbatim in resume; counted as Gap.';
-        notes = notes ? `${downgradeNote} ${notes}` : downgradeNote;
+        notes = downgradeNote;
       } else {
         const isRelevant = isQuoteRelevantToRequirement({
           requirement: item.requirement,
@@ -685,7 +700,7 @@ export function computeDeterministicEvaluation(input: {
           status = 'Gap';
           const downgradeNote =
             '[NEED INPUT] Quote exists in resume but does not mention the required skill/term; counted as Gap.';
-          notes = notes ? `${downgradeNote} ${notes}` : downgradeNote;
+          notes = downgradeNote;
         } else {
           quoteVerified = true;
           verifiedQuotesCount += 1;
@@ -720,10 +735,15 @@ export function computeDeterministicEvaluation(input: {
     .map((m) => m.requirement);
 
   const scoreBreakdown = computeCategoryBreakdown(evidenceMatrix);
+  const atsCoverage = computeAtsCoverage(
+    input.rawJd, input.fullResumeText,
+    input.classifiedItems.map((item, index) => ({ ...item, status: evidenceMatrix[index].status })),
+    confidenceLevel !== 'snippet_only' && evidenceMatrix.length >= MIN_REQUIREMENTS_FOR_SCORE
+  );
 
   // Return "Insufficient Evidence" instead of a misleading number when JD is snippet-only, teaser filler, or < 3 requirements.
-  if (confidenceLevel === 'snippet_only' || evidenceMatrix.length < MIN_REQUIREMENTS_FOR_SCORE) {
-    const reason =
+  if (confidenceLevel === 'snippet_only' || evidenceMatrix.length < MIN_REQUIREMENTS_FOR_SCORE || !input.fullResumeText.trim()) {
+    const reason = !input.fullResumeText.trim() ? 'No resume text available for scoring.' :
       confidenceLevel === 'snippet_only'
         ? 'Job description is a short alert snippet or marketing teaser — paste the full JD with real requirements to compute a reliable score.'
         : `Only ${evidenceMatrix.length} requirement(s) extracted (minimum ${MIN_REQUIREMENTS_FOR_SCORE} required for a score).`;
@@ -800,4 +820,27 @@ export function computeDeterministicEvaluation(input: {
     adjustments,
     calibrationNote: adjustments.join('; '),
   };
+}
+
+/** Incomplete provider output is an evaluation error, not evidence that a candidate lacks a skill. */
+export function hasCompleteClassification(items: unknown, count: number): boolean {
+  if (!Array.isArray(items) || items.length !== count) return false;
+  const ids = new Set<number>();
+  for (const item of items) {
+    if (!item || !Number.isInteger(item.id) || item.id < 1 || item.id > count || ids.has(item.id) ||
+        !['Strong Match', 'Partial', 'Gap'].includes(item.status) ||
+        typeof item.resume_quote !== 'string' || typeof item.notes !== 'string') return false;
+    ids.add(item.id);
+  }
+  return ids.size === count;
+}
+
+/** Generate the headline from the same calibrated matrix as the number. */
+export function summarizeCalibratedFit(result: DeterministicScoreOutput): string {
+  const strong = result.evidenceMatrix.filter((m) => m.status === 'Strong Match').length;
+  const partial = result.evidenceMatrix.filter((m) => m.status === 'Partial').length;
+  const gap = result.evidenceMatrix.length - strong - partial;
+  return `${result.verdict}: ${strong} strong, ${partial} partial and ${gap} missing requirement(s).` +
+    (result.mustHaveGaps.length ? ` ${result.mustHaveGaps.length} mandatory gap(s).` : '') +
+    (result.verdict === 'Not eligible' ? ' Confirm the eligibility blocker before applying.' : '');
 }

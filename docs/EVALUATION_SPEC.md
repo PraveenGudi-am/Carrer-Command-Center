@@ -1,5 +1,7 @@
 # Evaluation Engine, Badge, Model Routing & Pre-Filter Specification (SDD)
 
+> The active applicant-facing v3 scoring and freshness contract is documented in [Applicant scoring](APPLICANT_SCORING.md). Legacy score-reconciliation and recommendation examples below are historical where they differ.
+
 Version: 1.0
 Scope: Career Command Center — `/api/jobs/evaluate`, `src/lib/evaluationLogic.ts`, `src/components/StatusVisuals.tsx`, `src/components/IngestionHubView.tsx`, `src/App.tsx`, `src/lib/firestoreStore.ts`, `firestore.rules`.
 

@@ -1,5 +1,7 @@
 # Hiring Manager Verdict & Recommendation Column Specification (SDD)
 
+> The active applicant-facing v3 scoring and freshness contract is documented in [Applicant scoring](APPLICANT_SCORING.md). Legacy score-reconciliation and recommendation examples below are historical where they differ.
+
 Version: 1.0
 Scope: `src/lib/verdictDetails.ts`, `src/components/StatusVisuals.tsx`, `src/components/IngestionHubView.tsx`, `src/components/PipelineView.tsx`, `src/App.tsx`, `tests/verdictDetails.test.ts`.
 

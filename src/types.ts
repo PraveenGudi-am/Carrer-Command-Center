@@ -69,6 +69,11 @@ export interface ScoreBreakdown {
 }
 
 export interface AtsCoverage {
+  /** Exact JD terminology proxy, not a vendor ATS score. Older saved evaluations omit this. */
+  method?: 'jd_requirements_v1';
+  jdHash?: string;
+  resumeHash?: string;
+  supportedMissingKeywords?: string[];
   matchedCount: number;
   totalCount: number;
   percentage: number;

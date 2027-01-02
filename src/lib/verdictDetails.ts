@@ -1,4 +1,4 @@
-import type { EvidenceMatrixItem, FitVerdict } from '../types.ts';
+import type { AtsCoverage, ConfidenceLevel, EvidenceMatrixItem, FitVerdict } from '../types.ts';
 
 export type ApplicationDecision = 'Apply' | 'Consider' | 'Skip';
 
@@ -9,6 +9,8 @@ export interface VerdictDetailsInput {
   strengths?: string[];
   weaknessesAndRisks?: string[];
   evidenceMatrix?: EvidenceMatrixItem[];
+  atsCoverage?: AtsCoverage;
+  confidenceLevel?: ConfidenceLevel;
 }
 
 export interface VerdictDetails {
@@ -21,7 +23,7 @@ export interface VerdictDetails {
 }
 
 const DECISION_TOOLTIPS: Record<ApplicationDecision, string> = {
-  Apply: 'Strong fit — apply now with minimal tailoring.',
+  Apply: 'Strong evidence fit — worth applying. Check JD wording, mandatory requirements and eligibility first.',
   Consider: 'Worth pursuing — tailor your resume and bridge 1–2 focused gaps first.',
   Skip: 'Not relevant — too much new domain learning to justify the effort.',
 };
@@ -34,6 +36,8 @@ export function deriveApplicationDecision(input: {
   score: number;
   verdict: FitVerdict;
   evidenceMatrix?: EvidenceMatrixItem[];
+  atsCoverage?: AtsCoverage;
+  confidenceLevel?: ConfidenceLevel;
 }): ApplicationDecision | null {
   const { score, verdict, evidenceMatrix } = input;
   if (
@@ -48,6 +52,7 @@ export function deriveApplicationDecision(input: {
     return 'Skip';
   }
   if (verdict === 'Strong Fit' && score >= 7.5) {
+    if (input.confidenceLevel === 'partial_jd' || evidenceMatrix?.some((item) => item.priority === 'must' && item.status !== 'Strong Match')) return 'Consider';
     return 'Apply';
   }
   if (verdict === 'Stretch' && score >= 5.5) {
@@ -103,6 +108,7 @@ export function buildVerdictDetails(input: VerdictDetailsInput): VerdictDetails 
     score: input.score,
     verdict: input.verdict,
     evidenceMatrix: input.evidenceMatrix,
+    confidenceLevel: input.confidenceLevel,
   });
 
   const matrix = Array.isArray(input.evidenceMatrix) ? input.evidenceMatrix : [];
@@ -142,14 +148,14 @@ export function buildVerdictDetails(input: VerdictDetailsInput): VerdictDetails 
     quickImprovement =
       focusList.length > 0
         ? `Sharpen your top matching bullets and add a brief, honest note addressing ${focusList.join(' and ')} before submitting.`
-        : 'Lead with your closest measurable project outcomes and submit as-is.';
+        : 'Lead with your closest measurable project outcomes and check the full posting before submitting.';
     worthIt = 'Yes — high-priority match for your profile.';
   } else if (decision === 'Consider') {
     quickImprovement =
       focusList.length > 0
         ? `Address ${focusList.join(' and ')} with a concrete example, brief cover note, or targeted prep before applying.`
         : 'Mirror the role’s core keywords truthfully in your summary and highlight transferable impact.';
-    worthIt = 'Conditionally — worth applying if you address 1–2 targeted gaps.';
+    worthIt = input.confidenceLevel === 'partial_jd' ? 'Provisional — verify the full JD before deciding.' : 'Conditionally — worth applying if you address the highlighted gaps.';
   } else if (input.verdict === 'Not eligible') {
     quickImprovement =
       'Blocked by a hard eligibility requirement (work permit, location, or language). Skip tailoring unless you hold the required authorization or language level and add it explicitly to your resume.';
@@ -166,6 +172,18 @@ export function buildVerdictDetails(input: VerdictDetailsInput): VerdictDetails 
   } else {
     quickImprovement = 'Run fit evaluation to generate tailored guidance.';
     worthIt = 'Pending evaluation.';
+  }
+
+  const coverage = input.atsCoverage;
+  if ((decision === 'Apply' || decision === 'Consider') && coverage?.method === 'jd_requirements_v1') {
+    const supported = coverage.supportedMissingKeywords || [];
+    if (!coverage.totalCount) {
+      quickImprovement = 'JD terminology coverage unavailable. Review the full requirements and evidence before applying. ' + quickImprovement;
+    } else if (supported.length) {
+      quickImprovement = `Tailor before applying: use the JD wording (${supported.slice(0, 3).join(', ')}) only where it accurately describes your existing experience. ` + quickImprovement;
+    } else if (coverage.missingKeywords.length) {
+      quickImprovement = 'Review missing JD terms against the evidence matrix. Add wording only for experience you actually have; do not keyword-stuff or invent qualifications. ' + quickImprovement;
+    }
   }
 
   return {

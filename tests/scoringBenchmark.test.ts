@@ -447,14 +447,18 @@ describe('Weighted Scoring Formula, Breakdown & ATS Coverage', () => {
     assert.equal(res.scoreBreakdown.recency, null);
   });
 
-  it('computes accurate whole-word ATS keyword coverage against the full resume text', () => {
-    const ats = computeAtsCoverage(SAMPLE_FULL_JD, APPLIED_AI_RESUME);
-    assert.ok(ats.totalCount > 5);
-    assert.ok(ats.percentage > 0 && ats.percentage <= 100);
-    assert.ok(ats.matchedKeywords.includes('python'));
-    assert.ok(ats.matchedKeywords.includes('kubernetes'));
-    assert.ok(ats.missingKeywords.includes('agentic'));
-    assert.ok(ats.missingKeywords.includes('throughput'));
+  it('computes JD-backed wording coverage against the full resume, not unrelated posting words', () => {
+    const ats = computeAtsCoverage(SAMPLE_FULL_JD, APPLIED_AI_RESUME, [
+      { requirement: 'Python', category: 'skills', priority: 'must', matchTerms: ['Python'] },
+      { requirement: 'Kubernetes', category: 'skills', priority: 'must', matchTerms: ['Kubernetes', 'K8s'] },
+      { requirement: 'Agentic systems', category: 'skills', priority: 'must', matchTerms: ['agentic'] },
+      { requirement: 'Throughput', category: 'impact', priority: 'nice', matchTerms: ['throughput'] },
+      { requirement: 'Terraform', category: 'skills', priority: 'nice', matchTerms: ['Terraform'] },
+    ]);
+    assert.equal(ats.totalCount, 5);
+    assert.equal(ats.percentage, 60);
+    assert.deepEqual(ats.matchedKeywords, ['python', 'kubernetes', 'terraform']);
+    assert.deepEqual(ats.missingKeywords, ['agentic', 'throughput']);
   });
 });
 
