@@ -25,6 +25,10 @@ import {
 } from './src/lib/evaluationLogic.ts';
 import {
   MIN_REQUIREMENTS_FOR_SCORE,
+  SCORING_METHOD,
+  evaluationResumeText,
+  hasCompleteClassification,
+  summarizeCalibratedFit,
   assessJdConfidence,
   computeDeterministicEvaluation,
   computeJdContentHash,
@@ -1725,6 +1729,10 @@ Never invent skills or locations not present in the provided resume text.`,
         res.status(400).json({ error: 'Both job and region-matched baseResume are required.' });
         return;
       }
+      if (!baseResume.markdownContent?.trim()) {
+        res.status(400).json({ error: 'Add a base resume before evaluating this job.' });
+        return;
+      }
       if (job.activeRegion !== baseResume.region) {
         res.status(400).json({
           error: `Region isolation violation: job activeRegion (${job.activeRegion}) does not match baseResume (${baseResume.region}).`,
@@ -1765,7 +1773,7 @@ Never invent skills or locations not present in the provided resume text.`,
       if (confidenceLevel === 'snippet_only') {
         const insufficientDet = computeDeterministicEvaluation({
           rawJd: fullJdText,
-          fullResumeText: `${baseResume.headerLine || ''}\n${baseResume.markdownContent || ''}`,
+          fullResumeText: evaluationResumeText(baseResume),
           jdEnriched,
           classifiedItems: [],
           eligibilityGates: null,
@@ -1784,8 +1792,8 @@ Never invent skills or locations not present in the provided resume text.`,
               'Full job description could not be loaded automatically; open the job link and paste the full JD text.',
             ],
             locationAndVisaCheck: 'Not assessed (insufficient JD text).',
-            modelUsed: 'code:deterministic_v2',
-            scoringMethod: 'deterministic_v2' as const,
+            modelUsed: `code:${SCORING_METHOD}`,
+            scoringMethod: SCORING_METHOD,
             confidenceLevel: insufficientDet.confidenceLevel,
             eligibilityGates: insufficientDet.eligibilityGates,
             scoreBreakdown: insufficientDet.scoreBreakdown,
@@ -1872,7 +1880,7 @@ RULES:
    - "seniority": years of experience, leadership scope, staff/principal/manager level.
    - "recency": recent/current hands-on delivery or modern stack expectations.
    - "impact": measurable outcomes, production launches, revenue/cost/scale ownership.
-4. Provide 2-5 concise "match_terms": exact skill names, abbreviations, or true synonyms (e.g. ["kubernetes", "k8s", "eks"]) that a valid resume quote must contain. Never conflate distinct languages (e.g. never add "javascript" for "java").
+4. Provide 2-5 specific "match_terms", including at least one exact skill/domain phrase from the JD where possible, plus true abbreviations or synonyms. Avoid generic words like production, experience, or platform standing alone. Use atomic requirements and distinguish AND requirements from OR alternatives. Never conflate distinct languages (e.g. never add "javascript" for "java").
 5. Return ONLY valid JSON with key "requirements".`,
           prompt: `JOB TITLE: ${job.title}
 COMPANY: ${job.company}
@@ -1943,7 +1951,7 @@ Return ONLY JSON:
       if (extractedRequirements.length < MIN_REQUIREMENTS_FOR_SCORE) {
         const insufficientDet = computeDeterministicEvaluation({
           rawJd: fullJdText,
-          fullResumeText: `${baseResume.headerLine || ''}\n${baseResume.markdownContent || ''}`,
+          fullResumeText: evaluationResumeText(baseResume),
           jdEnriched,
           classifiedItems: extractedRequirements.map((r) => ({
             ...r,
@@ -1967,7 +1975,7 @@ Return ONLY JSON:
             ],
             locationAndVisaCheck: 'Not assessed.',
             modelUsed: formatModelUsed(pinnedPrimaryTarget.provider, pinnedPrimaryTarget.model),
-            scoringMethod: 'deterministic_v2' as const,
+            scoringMethod: SCORING_METHOD,
             confidenceLevel: insufficientDet.confidenceLevel,
             eligibilityGates: insufficientDet.eligibilityGates,
             scoreBreakdown: insufficientDet.scoreBreakdown,
@@ -2000,13 +2008,13 @@ Return ONLY JSON:
       };
 
       const numberedRequirementsBlock = extractedRequirements
-        .map((r, idx) => `${idx + 1}. [${r.priority.toUpperCase()} | ${r.category}] ${r.requirement}`)
+        .map((r, idx) => `${idx + 1}. [${r.priority.toUpperCase()} | ${r.category}] ${r.requirement}${r.matchTerms?.length ? ' (terms: ' + r.matchTerms.join(', ') + ')' : ''}`)
         .join('\n');
 
       const evaluateCandidate = async (candidate: BaseResume) => {
         const profileLabel = getProfileDisplayLabel(candidate);
         const fullResumeText = candidate.markdownContent.slice(0, 50_000);
-        const combinedResumeForVerify = `${candidate.headerLine || ''}\n${fullResumeText}`;
+        const combinedResumeForVerify = evaluationResumeText(candidate);
 
         const stageBRes = await runCouncilStructuredCall<StageBOutput>({
           configs,
@@ -2129,8 +2137,7 @@ Return ONLY JSON:
             ],
           },
           validate: (obj): obj is StageBOutput & Record<string, unknown> =>
-            Array.isArray(obj.items) &&
-            obj.items.length > 0 &&
+            hasCompleteClassification(obj.items, extractedRequirements.length) &&
             typeof obj.one_line_summary === 'string' &&
             typeof obj.eligibility_gates === 'object' &&
             obj.eligibility_gates !== null,
@@ -2144,7 +2151,7 @@ Return ONLY JSON:
           }
         }
 
-        // Preserve EVERY Stage-A requirement with its locked priority, category & matchTerms; missing classifications default to Gap.
+        // The validator rejects missing, duplicate, or invalid classifications before scoring.
         const classifiedItems: ClassifiedRequirementInput[] = extractedRequirements.map((reqItem, i) => {
           const matched = byId.get(i + 1);
           const safeStatus =
@@ -2216,8 +2223,11 @@ Return ONLY JSON:
         return b.det.score - a.det.score;
       });
       const winner = job.regionOverride
-        ? rankedResults.find((r) => r.candidate.region === baseResume.region) || rankedResults[0]
+        ? rankedResults.find((r) => r.candidate.region === baseResume.region)
         : rankedResults[0];
+      if (!winner) {
+        throw new Error('The selected resume could not be evaluated. Retry evaluation before comparing scores.');
+      }
 
       const recommendedCandidates: RecommendedCandidateMatch[] | undefined =
         rankedResults.length >= 2
@@ -2226,7 +2236,7 @@ Return ONLY JSON:
               label: getResumeRoleTrack(r.candidate),
               score: r.det.score,
               verdict: r.det.verdict,
-              oneLineReason: String(r.raw.one_line_summary || '').trim().slice(0, 260),
+              oneLineReason: summarizeCalibratedFit(r.det),
             }))
           : undefined;
 
@@ -2361,14 +2371,19 @@ Return ONLY JSON:
           regionUsed: winner.candidate.region,
           overallScore: winner.det.score,
           verdict: winner.det.verdict,
-          oneLineSummary: winner.raw.one_line_summary,
-          seniorityAlignment: winner.raw.seniority_alignment,
+          oneLineSummary: summarizeCalibratedFit(winner.det),
+          seniorityAlignment: winner.det.evidenceMatrix
+            .filter((m) => m.category === 'seniority')
+            .map((m) => `${m.status}: ${m.requirement}`).join('; ') || 'No explicit seniority requirement in the extracted rubric.',
           evidenceMatrix: winner.det.evidenceMatrix,
-          strengths: (winner.raw.strengths || []).slice(0, 10),
-          weaknessesAndRisks: (winner.raw.weaknesses_and_risks || []).slice(0, 10),
-          locationAndVisaCheck: winner.raw.location_and_visa_check,
+          strengths: winner.det.evidenceMatrix.filter((m) => m.status === 'Strong Match').map((m) => m.requirement).slice(0, 10),
+          weaknessesAndRisks: winner.det.evidenceMatrix.filter((m) => m.status !== 'Strong Match')
+            .sort((a, b) => Number(b.priority === 'must') - Number(a.priority === 'must'))
+            .map((m) => `${m.status}: ${m.requirement}`).slice(0, 10),
+          locationAndVisaCheck: Object.entries(winner.det.eligibilityGates)
+            .map(([gate, value]) => `${gate}: ${value.status} — ${value.reason}`).join('; '),
           modelUsed: formatModelUsed(winner.target.provider, winner.target.model),
-          scoringMethod: 'deterministic_v2' as const,
+          scoringMethod: SCORING_METHOD,
           confidenceLevel: winner.det.confidenceLevel,
           eligibilityGates: winner.det.eligibilityGates,
           scoreBreakdown: winner.det.scoreBreakdown,

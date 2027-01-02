@@ -31,6 +31,7 @@ import {
   type BatchSummaryInfo,
 } from '../lib/evaluationLogic.ts';
 import { getProfileDisplayLabel, getSeedResumeRegions } from '../lib/resumeGuards.ts';
+import { currentEvaluation } from '../lib/evaluationPresentation.ts';
 import { buildVerdictDetails } from '../lib/verdictDetails.ts';
 import type {
   AtsCoverage,
@@ -261,7 +262,6 @@ export function IngestionHubView({
   const [lastBatchSummary, setLastBatchSummary] = useState<BatchSummaryInfo | null>(null);
   const [scannedMessages, setScannedMessages] = useState<ScannedEmailSummary[]>([]);
   const [parsedEmailCandidates, setParsedEmailCandidates] = useState<ParsedCandidate[]>([]);
-  const [batchResults, setBatchResults] = useState<BatchEvalSummaryRow[]>([]);
   const [batchProgress, setBatchProgress] = useState<string | null>(null);
   const [parsingEmail, setParsingEmail] = useState(false);
   const [runningBatch, setRunningBatch] = useState(false);
@@ -411,7 +411,6 @@ export function IngestionHubView({
     setFeedback(null);
     setParsingEmail(true);
     setScannedMessages([]);
-    setBatchResults([]);
     try {
       if (gmailMode === 'paste') {
         const res = await apiFetch('/api/ingest/parse-email', {
@@ -631,17 +630,8 @@ export function IngestionHubView({
           fastMode: fastBatchMode,
           skipEvaluated: skipAlreadyEvaluated,
           useJudge,
-          onRowComplete: (row) => {
-            setBatchResults((prev) => {
-              const filtered = prev.filter((r) => r.jobId !== row.jobId);
-              return [...filtered, row].sort((a, b) => b.score - a.score);
-            });
-          },
         }
       );
-      if (results.length > 0) {
-        setBatchResults(results);
-      }
       setLastBatchSummary({
         evaluated: results.length,
         skippedFiltered: filteredCount,
@@ -697,15 +687,8 @@ export function IngestionHubView({
           fastMode: fastBatchMode,
           skipEvaluated: false,
           useJudge,
-          onRowComplete: (row) => {
-            setBatchResults((prev) => {
-              const filtered = prev.filter((r) => r.jobId !== row.jobId);
-              return [...filtered, row].sort((a, b) => b.score - a.score);
-            });
-          },
         }
       );
-      setBatchResults(results);
       setLastBatchSummary({
         evaluated: results.length,
         skippedFiltered: 0,
@@ -732,7 +715,7 @@ export function IngestionHubView({
 
   const handleReevaluateAllSaved = () => {
     const scoredJobs = existingJobs.filter(
-      (j) => j.fitScore >= 0 || j.verdict === 'Insufficient Evidence'
+      (j) => j.fitScore >= 0 || j.verdict === 'Insufficient Evidence' || Boolean(evaluations[j.id])
     );
     return runBatchOnExistingJobs(scoredJobs, 'saved role(s)');
   };
@@ -741,8 +724,8 @@ export function IngestionHubView({
   const persistedRankedRows: BatchEvalSummaryRow[] = (() => {
     const map = new Map<string, BatchEvalSummaryRow>();
     for (const job of existingJobs) {
-      if (job.fitScore >= 0 || job.verdict === 'Insufficient Evidence') {
-        const ev = evaluations[job.id];
+      if (job.fitScore >= 0 || job.verdict === 'Insufficient Evidence' || evaluations[job.id]) {
+        const ev = currentEvaluation(job, resumes, evaluations[job.id]);
         map.set(job.id, {
           jobId: job.id,
           title: job.title,
@@ -752,7 +735,7 @@ export function IngestionHubView({
           region: job.activeRegion,
           score: job.fitScore,
           verdict: job.verdict,
-          oneLineSummary: ev?.oneLineSummary || 'Evaluation saved in workspace.',
+          oneLineSummary: ev?.oneLineSummary || 'Saved evaluation is outdated. Open Workspace and re-evaluate.',
           jdEnriched: ev?.confidenceLevel
             ? ev.confidenceLevel === 'full_jd'
             : job.rawJd.length >= 900,
@@ -769,9 +752,6 @@ export function IngestionHubView({
         });
       }
     }
-    for (const live of batchResults) {
-      map.set(live.jobId, live);
-    }
     return Array.from(map.values()).sort((a, b) => b.score - a.score);
   })();
 
@@ -787,7 +767,7 @@ export function IngestionHubView({
       'Company',
       'Location',
       'JD Source',
-      'ATS Coverage',
+      'Base Resume JD Terminology Coverage (ATS Proxy)',
       'Model Used',
       'URL',
       'Summary',
@@ -806,6 +786,8 @@ export function IngestionHubView({
         strengths: row.strengths,
         weaknessesAndRisks: row.weaknessesAndRisks,
         evidenceMatrix: row.evidenceMatrix,
+        atsCoverage: row.atsCoverage,
+        confidenceLevel: row.confidenceLevel,
       });
       const jdSourceLabel =
         row.confidenceLevel === 'full_jd'
@@ -828,7 +810,7 @@ export function IngestionHubView({
           row.company,
           row.location,
           jdSourceLabel,
-          row.atsCoverage ? `${row.atsCoverage.percentage}%` : '',
+          row.atsCoverage?.totalCount ? `${row.atsCoverage.percentage}%` : 'N/A',
           row.modelUsed || 'unknown',
           row.url,
           row.oneLineSummary,
@@ -1796,7 +1778,7 @@ export function IngestionHubView({
                       <th className="py-2.5 px-3 font-medium">Role &amp; Company</th>
                       <th className="py-2.5 px-3 font-medium">Region</th>
                       <th className="py-2.5 px-3 font-medium">Fit Score</th>
-                      <th className="py-2.5 px-3 font-medium">Hiring Manager Verdict</th>
+                      <th className="py-2.5 px-3 font-medium">Application guidance</th>
                       <th className="py-2.5 px-3 font-medium">Recommendation</th>
                       <th className="py-2.5 px-3 font-medium text-right sticky right-0 bg-slate-50 dark:bg-slate-950">Actions</th>
                     </tr>
@@ -1811,6 +1793,8 @@ export function IngestionHubView({
                         strengths: row.strengths,
                         weaknessesAndRisks: row.weaknessesAndRisks,
                         evidenceMatrix: row.evidenceMatrix,
+                        atsCoverage: row.atsCoverage,
+                        confidenceLevel: row.confidenceLevel,
                       });
                       return (
                         <tr key={row.jobId} className="align-top group">
@@ -1877,10 +1861,16 @@ export function IngestionHubView({
                                       : 'Email Snippet'}
                             </div>
                             {row.atsCoverage && row.atsCoverage.totalCount > 0 && (
-                              <div className="text-[10px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                                ATS {row.atsCoverage.percentage}%
+                              <div title="Exact wording of JD requirements in the evaluated base résumé, not a vendor ATS score. Fit measures evidence separately." className="text-[10px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                                JD wording (ATS proxy) {row.atsCoverage.percentage}% ({row.atsCoverage.matchedCount}/{row.atsCoverage.totalCount})
                               </div>
                             )}
+                            {!!row.atsCoverage?.supportedMissingKeywords?.length && (
+                              <div className="text-[11px] text-amber-700 dark:text-amber-400">
+                                {row.atsCoverage.supportedMissingKeywords.length} supported term(s) to review for tailoring
+                              </div>
+                            )}
+                            {!row.atsCoverage?.totalCount && <div className="text-[10px] text-slate-500">JD wording N/A{row.verdict === 'Pending' ? ' · Re-evaluate' : ''}</div>}
                             {row.modelUsed && (
                               <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 max-w-[170px] truncate" title={row.modelUsed}>
                                 {row.modelUsed}

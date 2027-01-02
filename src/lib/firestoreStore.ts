@@ -11,6 +11,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase.ts';
 import { getSeedResumes } from './seedData.ts';
@@ -479,8 +480,12 @@ export async function saveEvaluationInFirestore(ev: FitEvaluation): Promise<void
       matchedCount: Number(ev.atsCoverage.matchedCount || 0),
       totalCount: Number(ev.atsCoverage.totalCount || 0),
       percentage: Number(ev.atsCoverage.percentage || 0),
-      matchedKeywords: (ev.atsCoverage.matchedKeywords || []).slice(0, 20),
-      missingKeywords: (ev.atsCoverage.missingKeywords || []).slice(0, 20),
+      matchedKeywords: ev.atsCoverage.matchedKeywords || [],
+      missingKeywords: ev.atsCoverage.missingKeywords || [],
+      ...(ev.atsCoverage.method ? { method: ev.atsCoverage.method } : {}),
+      ...(ev.atsCoverage.jdHash ? { jdHash: ev.atsCoverage.jdHash } : {}),
+      ...(ev.atsCoverage.resumeHash ? { resumeHash: ev.atsCoverage.resumeHash } : {}),
+      ...(ev.atsCoverage.supportedMissingKeywords ? { supportedMissingKeywords: ev.atsCoverage.supportedMissingKeywords } : {}),
     };
   }
   if (typeof ev.scoringMethod === 'string' && ev.scoringMethod.trim()) {
@@ -508,44 +513,32 @@ export async function saveEvaluationInFirestore(ev: FitEvaluation): Promise<void
   }
   try {
     const existing = await getDoc(evalRef);
-    if (existing.exists()) {
-      await updateDoc(evalRef, {
-        regionUsed: ev.regionUsed,
-        overallScore: safeScore,
-        verdict: ev.verdict,
-        oneLineSummary: safeSummary,
-        seniorityAlignment: safeSeniority,
-        evidenceMatrix: safeMatrix,
-        strengths: safeStrengths,
-        weaknessesAndRisks: safeRisks,
-        locationAndVisaCheck: safeLocation,
-        ...optionalAuditFields,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(evalRef, {
-        ownerId: ev.ownerId,
-        jobId: ev.jobId,
-        regionUsed: ev.regionUsed,
-        overallScore: safeScore,
-        verdict: ev.verdict,
-        oneLineSummary: safeSummary,
-        seniorityAlignment: safeSeniority,
-        evidenceMatrix: safeMatrix,
-        strengths: safeStrengths,
-        weaknessesAndRisks: safeRisks,
-        locationAndVisaCheck: safeLocation,
-        ...optionalAuditFields,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
+    const batch = writeBatch(db);
+    // Replace the evaluation snapshot so obsolete optional fields (including old
+    // ATS, alternate resumes, and judge warnings) cannot leak into a new result.
+    batch.set(evalRef, {
+      ownerId: ev.ownerId,
+      jobId: ev.jobId,
+      regionUsed: ev.regionUsed,
+      overallScore: safeScore,
+      verdict: ev.verdict,
+      oneLineSummary: safeSummary,
+      seniorityAlignment: safeSeniority,
+      evidenceMatrix: safeMatrix,
+      strengths: safeStrengths,
+      weaknessesAndRisks: safeRisks,
+      locationAndVisaCheck: safeLocation,
+      ...optionalAuditFields,
+      createdAt: existing.exists() ? existing.data().createdAt : serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
 
-    await updateDoc(doc(db, 'jobs', ev.jobId), {
+    batch.update(doc(db, 'jobs', ev.jobId), {
       fitScore: safeScore,
       verdict: ev.verdict,
       updatedAt: serverTimestamp(),
     });
+    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, evalPath);
   }
